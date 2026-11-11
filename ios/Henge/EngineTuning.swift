@@ -17,6 +17,11 @@ enum EngineTuning {
     static let warmReclaimKey = "henge.perf.warmReclaim"
     static let bootFastKey = "henge.perf.bootFast"
     static let fastmemRecoverKey = "henge.perf.fastmemRecover"
+    /* The display's refresh event (HV_PVG_VBLANK): macOS asks for it while
+       something waits on the display's timing, and a dynamic wallpaper stops
+       updating without it. The engine reads it once, so it needs Henge to be
+       quit and reopened. */
+    static let pvgVblankKey = "henge.perf.pvgVblank"
 
     static let defaults: [String: String] = [
         // 60, not 120: every frame macOS draws is emulated and replayed, so 120 Hz
@@ -50,6 +55,7 @@ enum EngineTuning {
         if d.bool(forKey: warmReclaimKey) { env["HV_WARM_RECLAIM"] = "1" } else { unsetenv("HV_WARM_RECLAIM") }
         if d.bool(forKey: bootFastKey) { env["HV_BOOT_FAST"] = "1" } else { unsetenv("HV_BOOT_FAST") }
         if d.bool(forKey: fastmemRecoverKey) { env["HV_FASTMEM_RECOVER"] = "1" } else { unsetenv("HV_FASTMEM_RECOVER") }
+        if d.bool(forKey: pvgVblankKey) { env["HV_PVG_VBLANK"] = "1" } else { unsetenv("HV_PVG_VBLANK") }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         // GPU command trace: on while Documents/trace-on exists (it is checked every frame, so it can be toggled live).
         env["HV_PVG_TRACE_FILE"] = docs.appendingPathComponent("trace-on").path

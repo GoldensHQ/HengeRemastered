@@ -536,8 +536,19 @@ int hv_sysreg_sys(HvCpu *cpu, uint32_t insn, uint64_t pc) {
                 if (m->stats_interval) m->stats.posted_kind[why]++;
                 seq[i] = hv_cpu_post_tlbi(c, op1, crn, crm, op2, xt);
             }
+            /* All the acknowledgements at once: waiting for them one after another
+               made the broadcast cost the sum of the CPUs' waits (the device log:
+               57.9% of a CPU in "tlbi acks" waits). */
+            HvCpu *wait_for[HV_MAX_CPUS];
+            uint64_t wait_seq[HV_MAX_CPUS];
+            int nwait = 0;
             for (int i = 0; i < m->ncpus; i++)
-                if (seq[i]) hv_cpu_sync(cpu, m->cpus[i], seq[i]);
+                if (seq[i]) {
+                    wait_for[nwait] = m->cpus[i];
+                    wait_seq[nwait] = seq[i];
+                    nwait++;
+                }
+            if (nwait) hv_cpu_sync_all(cpu, wait_for, wait_seq, nwait);
         }
         return 0;
     }

@@ -14,5 +14,7 @@ void hv_net_detach(void);
 void hv_net_poll(void);
 
 extern uint64_t hv_net_tx_frames, hv_net_rx_frames;
+extern uint64_t hv_net_tx_dropped, hv_net_rx_dropped; /* a full queue: the frame was lost */
+extern uint64_t hv_net_polls, hv_net_delivered, hv_net_nobuf, hv_net_wait_ticks; /* the delivery path's own counters */
 
 #endif

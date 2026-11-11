@@ -667,6 +667,7 @@ HvFastmemWin hv_fastmem_win;        /* active = 0 until a window is verified */
 uint64_t hv_fastmem_sites;          /* incremented by translate.c */
 
 #define FM_NEED_DEFAULT 64         /* consecutive clean linear fills to enable */
+#define FM_SAMPLE 4096             /* fills sampled for the report's busiest-bucket list */
 #define FM_MAXCHECKS 200000        /* probing fills before a forced NO-GO */
 #define FM_MAXCHECKS_LOCKED 4000000 /* the same, for a re-probe of a verified window (patient) */
 enum { FM_PROBING, FM_ENABLED, FM_DISABLED };
@@ -696,6 +697,11 @@ static int64_t fm_addend, fm_K;
 static uint64_t fm_ram_pa;
 static HvMachine *fm_machine;
 static uint32_t fm_streak, fm_checks;
+/* Why a re-probe of the locked window failed: how many fills landed inside it, how many
+   disagreed with the published addend, and how many were not clean (a code page, a
+   device page, a small page). The device log 2026-11-11: the re-probe ran out of time
+   (R_TIMEOUT) without saying which of the three it was. */
+static uint32_t fm_lock_fills, fm_lock_mismatch, fm_lock_dirty;
 static int fm_log_pending, fm_log_done, fm_decided, fm_log_go, fm_log_reason;
 static uint32_t fm_log_streak;
 
@@ -792,11 +798,13 @@ int hv_fastmem_gate(void) {
                later decision is logged, so a recover shows as DISABLED
                (reprobing) followed by RE-ENABLED. */
             int st = __atomic_load_n(&fm_state, __ATOMIC_RELAXED);
-            fprintf(stderr, "fastmem: %s reason=%s recoveries=%d window=0x%llx%s\n",
+            fprintf(stderr, "fastmem: %s reason=%s recoveries=%d window=0x%llx%s"
+                            " in-window fills %u, wrong addend %u, not clean %u\n",
                     fm_log_go ? "RE-ENABLED" : "DISABLED", fm_reason(fm_log_reason),
                     fm_recoveries,
                     (unsigned long long)__atomic_load_n(&hv_fastmem_win.base, __ATOMIC_RELAXED),
-                    !fm_log_go ? (st == FM_PROBING ? " (reprobing)" : " (off for good)") : "");
+                    !fm_log_go ? (st == FM_PROBING ? " (reprobing)" : " (off for good)") : "",
+                    fm_lock_fills, fm_lock_mismatch, fm_lock_dirty);
         }
     }
     return fm_gate;
@@ -845,6 +853,27 @@ void hv_fastmem_report(FILE *f) {
         fprintf(f, "fastmem: DISABLED reason=%s fills=%u streak=%u headroom=%dGB kva_bucket=%d sites=%llu\n",
                 fm_reason(fm_log_reason), fm_checks, fm_log_streak, fm_headroom_gb, dom,
                 (unsigned long long)hv_fastmem_sites);
+    /* Where the fills were: the busiest buckets by clean fills, so the next run
+       can tell whether the window sits where the guest spends its time. The
+       device log showed the window covering 13% of the checked accesses while
+       the guest ran in the shared region (0x18..0x28 << 28). */
+    {
+        uint32_t top[4] = {0, 0, 0, 0};
+        for (int round = 0; round < 4; round++) {
+            int best_i = -1;
+            uint32_t best_v = 0;
+            for (int i = 0; i < FM_BUCKETS; i++) {
+                int taken = 0;
+                for (int k = 0; k < round; k++) if (top[k] == (uint32_t)i) taken = 1;
+                if (taken) continue;
+                if (fm_buckets[i].traffic > best_v) best_v = fm_buckets[i].traffic, best_i = i;
+            }
+            if (best_i < 0) break;
+            top[round] = (uint32_t)best_i;
+            fprintf(f, "  fastmem bucket %d: base 0x%llx clean fills %u\n", best_i,
+                    (unsigned long long)((uint64_t)best_i << HV_FASTMEM_SHIFT), fm_buckets[best_i].traffic);
+        }
+    }
 }
 
 /* Publish the decision. No libc here: this runs from tlb_fill, which the light
@@ -909,6 +938,12 @@ static void fm_note(HvCpu *cpu, uint64_t va, const HvWalk *w) {
     int64_t K = (int64_t)(page_pa - page_va); /* PA == VA + K */
 
     int bi = ((va >> 55) & 1) ? FM_BUCKETS - 1 : (int)((va >> HV_FASTMEM_SHIFT) & (FM_BUCKETS - 1));
+    /* Where the clean fills land, counted over the sampling phase: the report
+       prints the busiest buckets, so a run can tell whether the window sits
+       where the guest spends its time (the device log: it covered 1% of the
+       accesses while the guest ran in the shared region). */
+    uint32_t sample = fm_pick > 0 ? (uint32_t)fm_pick : FM_SAMPLE;
+    if (fm_checks <= sample && clean) fm_buckets[bi].traffic++;
     /* HV_FASTMEM_RECOVER: once a window has been verified, the re-probe may
        only re-confirm THAT window. Two rules make it true:
        - a fill outside the locked window says nothing about it, so it must
@@ -925,16 +960,18 @@ static void fm_note(HvCpu *cpu, uint64_t va, const HvWalk *w) {
        which is exactly what the lock forbids. */
     if (locked) {
         if (bucket != locked) return; /* outside the verified window: not our business */
+        fm_lock_fills++;
         bi = ((locked >> 55) & 1) ? FM_BUCKETS - 1 : (int)((locked >> HV_FASTMEM_SHIFT) & (FM_BUCKETS - 1));
     } else if (fm_pick > 0) {
         /* HV_FASTMEM_PICK=N: the default probe takes whichever bucket first reaches
            fm_need consecutive clean fills, which on this device picked 0x40000000
            while guest PCs concentrate above 0x100000000. Sample N fills first, then
-           let only the busiest 1 GB bucket compete. Off by default (N=0). */
-        if (fm_checks <= (uint32_t)fm_pick) {
-            fm_buckets[bi].traffic++;
-            return;
-        }
+           let only the busiest 1 GB bucket compete. Off by default (N=0).
+           The traffic counts only CLEAN fills: a bucket full of read-only or code
+           pages can never open a window (see "clean" above), so counting those
+           fills could pick a bucket that can never win and the probe would end in
+           R_TIMEOUT with no window at all. */
+        if (fm_checks <= (uint32_t)fm_pick) return; /* the sampling fills only count traffic */
         if (fm_probe_bucket < 0) {
             uint32_t best = 0;
             for (int i = 0; i < FM_BUCKETS; i++)
@@ -951,6 +988,12 @@ static void fm_note(HvCpu *cpu, uint64_t va, const HvWalk *w) {
     } else {
         if (b->base != bucket) return;
         if (!clean || addend != b->addend || K != b->K || ram->pa != b->ram_pa) {
+            if (locked) {
+                /* Which of the two: a page that is not clean (a code page, a device
+                   page) or one that maps with another addend (the window is not
+                   linear after all)? They need different fixes. */
+                if (!clean) fm_lock_dirty++; else fm_lock_mismatch++;
+            }
             b->used = 0, b->streak = 0; /* this window is not linear: drop it, keep probing */
             return;
         }
@@ -998,6 +1041,7 @@ static void fm_park(int reason) {
         fm_buckets[i].used = 0, fm_buckets[i].streak = 0, fm_buckets[i].traffic = 0;
     fm_probe_bucket = -1;
     fm_checks = 0;
+    fm_lock_fills = fm_lock_mismatch = fm_lock_dirty = 0;
     fm_recoveries++;
     fm_log_go = 0, fm_log_reason = reason;
     __atomic_store_n(&fm_log_pending, 1, __ATOMIC_RELEASE);
@@ -1516,7 +1560,7 @@ static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
     uint32_t j = (uint32_t)((va >> 2) ^ (va >> 18) ^ ((uint64_t)flags << 13)) & ((1u << HV_JC_BITS) - 1);
     HvBlock *b = pcs->jc[j].va == va ? pcs->jc[j].b : NULL;
     if (!(b && b->pa == pa && b->flags == flags && b->gen == gen)) {
-        b = hv_block_find(m, hv_block_hash(va, pa, flags), va, pa, flags, gen);
+        b = hv_block_find(m, hv_block_hash(va, pa, flags, m->hash_mask), va, pa, flags, gen);
         if (!b) FAIL(3);
 #undef FAIL
         pcs->jc[j].va = va, pcs->jc[j].b = b;

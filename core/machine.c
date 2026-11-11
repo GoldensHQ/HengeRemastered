@@ -107,6 +107,20 @@ static int init_rest(HvMachine *m) {
     m->max_slots = m->max_blocks * 2;
     m->blocks = calloc(m->max_blocks, sizeof(HvBlock));
     if (!m->blocks) return -1;
+    /* The block hash. Its chains are walked on every front-cache miss (about
+       850K a second on the phone) and once more under the translation lock by
+       the publisher, so a long chain costs a cache miss each time. The table
+       used to be a fixed 2^21 buckets, "one per block", but a 1.5 GB region
+       holds more blocks than that: the device log showed 2.19M blocks in 2.09M
+       buckets, mean walk 2.1 (one 2.0 at 10 s). Sized from the region instead
+       -- a block averages a few hundred bytes -- so the chains stay at about
+       one node, and a small region does not pay for a big table. */
+    uint32_t hb = HV_BLOCK_HASH;
+    uint64_t want = bytes / 512;
+    while ((uint64_t)hb < want && hb < (1u << 23)) hb <<= 1;
+    m->hash_mask = hb - 1;
+    m->hash = calloc(hb, sizeof *m->hash);
+    if (!m->hash) { free(m->blocks); m->blocks = NULL; return -1; }
     m->stop_pc = ~0ull;
     m->stop_pc2 = ~0ull;
     m->chain = 1;
@@ -238,38 +252,55 @@ void hv_cpu_process_requests(HvCpu *cpu) {
     ack_wake(p);
 }
 
-void hv_cpu_sync(HvCpu *self, HvCpu *target, uint64_t seq) {
-    HvPerCpu *t = target->pc_state, *s = self ? self->pc_state : NULL;
-    HvMachine *mm = target->m;
-    uint64_t t0 = mm->stats_interval ? mach_absolute_time() : 0;
+/* Wait for every CPU's acknowledgement at once. The waits overlap, so the total
+   is the slowest one and not the sum of them: waiting for them one after another
+   made a broadcast cost as much as all the CPUs' waits added up. The device log
+   2026-11-11 (4 Safari tabs, Discord, a Python installer): 57.9% of one CPU's
+   time in "tlbi acks" waits, 126 waits a second over a millisecond, the other
+   CPUs "running" while the poster waited. */
+void hv_cpu_sync_all(HvCpu *self, HvCpu **targets, uint64_t *seqs, int n) {
+    HvPerCpu *s = self ? self->pc_state : NULL;
+    HvMachine *mm = self ? self->m : NULL;
+    uint64_t t0 = mm && mm->stats_interval ? mach_absolute_time() : 0;
     if (s) {
         __atomic_store_n(&s->tlb_live, 0, __ATOMIC_SEQ_CST); /* others need not wait for this one meanwhile */
         ack_wake(s);
+        __atomic_store_n(&s->phase, HV_PHASE_SYNC, __ATOMIC_RELAXED);
     }
     int sleep = hv_knob[HV_K_SYNCWAIT], probed = !t0, probed_long = !t0;
-    if (s) __atomic_store_n(&s->phase, HV_PHASE_SYNC, __ATOMIC_RELAXED);
     for (uint32_t spins = 0;; spins++) {
-        uint64_t ack = __atomic_load_n(&t->ack_seq, __ATOMIC_ACQUIRE);
-        if (ack >= seq) break;
+        int pending = -1;
+        for (int i = 0; i < n; i++) {
+            if (!seqs[i]) continue;
+            HvPerCpu *t = targets[i]->pc_state;
+            if (__atomic_load_n(&t->ack_seq, __ATOMIC_ACQUIRE) >= seqs[i]) { seqs[i] = 0; continue; }
+            if (!__atomic_load_n(&t->tlb_live, __ATOMIC_SEQ_CST)) { seqs[i] = 0; continue; } /* parked: it does the work before it runs again */
+            pending = i;
+            break;
+        }
+        if (pending < 0) break; /* every acknowledgement is in */
+        HvPerCpu *t = targets[pending]->pc_state;
         if (!probed && !(spins & 63) && mach_absolute_time() - t0 >= 2400) { /* 100 us: what is it doing? */
             probed = 1;
             thread_basic_info_data_t ti;
             mach_msg_type_number_t cnt = THREAD_BASIC_INFO_COUNT;
             int on = !t->thread || (thread_info(t->thread, THREAD_BASIC_INFO, (thread_info_t)&ti, &cnt) == KERN_SUCCESS && ti.run_state == TH_STATE_RUNNING);
-            mm->stats.sync_probe[on ? 1 : 0]++;
-            if (__atomic_load_n(&t->walk_seq, __ATOMIC_RELAXED) & 1) mm->stats.sync_probe[2]++;
-            if (__atomic_load_n(&t->ijc_seq, __ATOMIC_RELAXED) & 1) mm->stats.sync_probe[3]++;
+            if (mm) {
+                mm->stats.sync_probe[on ? 1 : 0]++;
+                if (__atomic_load_n(&t->walk_seq, __ATOMIC_RELAXED) & 1) mm->stats.sync_probe[2]++;
+                if (__atomic_load_n(&t->ijc_seq, __ATOMIC_RELAXED) & 1) mm->stats.sync_probe[3]++;
+            }
         }
         if (probed && !probed_long && !(spins & 63) && mach_absolute_time() - t0 >= 24000) { /* 1 ms */
             probed_long = 1;
             thread_basic_info_data_t ti;
             mach_msg_type_number_t cnt = THREAD_BASIC_INFO_COUNT;
             int on = !t->thread || (thread_info(t->thread, THREAD_BASIC_INFO, (thread_info_t)&ti, &cnt) == KERN_SUCCESS && ti.run_state == TH_STATE_RUNNING);
-            mm->stats.sync_phase[on ? __atomic_load_n(&t->phase, __ATOMIC_RELAXED) % 5 : 5]++;
+            if (mm) mm->stats.sync_phase[on ? __atomic_load_n(&t->phase, __ATOMIC_RELAXED) % 5 : 5]++;
         }
-        if (!__atomic_load_n(&t->tlb_live, __ATOMIC_SEQ_CST)) break; /* parked: it does the work before it runs again */
         if (self) hv_cpu_process_requests(self);
         if (sleep && spins >= 64) {
+            uint64_t ack = __atomic_load_n(&t->ack_seq, __ATOMIC_SEQ_CST);
             __atomic_add_fetch(&t->ack_waiters, 1, __ATOMIC_SEQ_CST);
             /* Asleep until ack_seq's low word moves or 100 us pass (a missed wake costs no more than that). */
             if (__atomic_load_n(&t->ack_seq, __ATOMIC_SEQ_CST) == ack && __atomic_load_n(&t->tlb_live, __ATOMIC_SEQ_CST))
@@ -284,7 +315,7 @@ void hv_cpu_sync(HvCpu *self, HvCpu *target, uint64_t seq) {
         hv_cpu_process_requests(self); /* anything that came in while we were not live */
         __atomic_store_n(&s->phase, HV_PHASE_HELPER, __ATOMIC_RELAXED); /* TLBIs are waited for from a helper */
     }
-    if (mm->stats_interval) {
+    if (mm && mm->stats_interval) {
         uint64_t dt = mach_absolute_time() - t0;
         int b = dt < 240 ? 0 : dt < 2400 ? 1 : dt < 24000 ? 2 : 3; /* 24 MHz ticks */
         mm->stats.syncs++;
@@ -382,6 +413,9 @@ void hv_machine_free(HvMachine *m) {
         free(m->ram[i].xhead);
     }
     free(m->blocks);
+    free(m->hash);
+    m->hash = NULL;
+    m->hash_mask = 0;
     for (int i = 0; i < HV_MAX_CPUS; i++) {
         /* hv_run keeps a thread send right for statistics; CPU workers have ended. */
         if (m->percpu[i].thread) mach_port_deallocate(mach_task_self(), m->percpu[i].thread);

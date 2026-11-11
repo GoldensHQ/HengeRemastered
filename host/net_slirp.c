@@ -13,6 +13,7 @@
 #include "share.h"
 
 #include <arpa/inet.h>
+#include <mach/mach_time.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
@@ -31,6 +32,7 @@
 
 typedef struct Frame {
     uint32_t len;
+    uint64_t at;   /* when it arrived (host ticks): the wait before the guest gets it */
     uint8_t *data;
 } Frame;
 
@@ -59,6 +61,12 @@ static Timer timers[MAX_TIMERS];
 static struct pollfd pfds[MAX_POLL];
 static int npfd;
 uint64_t hv_net_tx_frames, hv_net_rx_frames;
+uint64_t hv_net_tx_dropped, hv_net_rx_dropped; /* the queue was full: the frame is lost */
+/* What the delivery path did: polls (how often the guest's buffers were looked at),
+   frames delivered, how many polls found no buffer to deliver into (the frame waits for
+   the next poll), and the total wait from a frame's arrival to its delivery. The device
+   log 2026-11-11: the download ran at 128 KB/s and this is what says why. */
+uint64_t hv_net_polls, hv_net_delivered, hv_net_nobuf, hv_net_wait_ticks;
 
 static char share_socket[256];
 
@@ -66,18 +74,25 @@ void hv_net_set_share_socket(const char *path) {
     snprintf(share_socket, sizeof share_socket, "%s", path ? path : "");
 }
 
+/* 0: the queue was full (the frame is lost); 1: pushed into an empty queue (the
+   reader has to be woken); 2: pushed into a queue that was not empty (the
+   reader is on its way and will find it). Waking only on 1 keeps a burst of
+   frames from costing one pipe write each: the reader drains the whole queue
+   anyway. */
 static int push(Queue *q, const uint8_t *data, uint32_t len) {
     pthread_mutex_lock(&q->mu);
+    int empty = q->tail == q->head;
     int ok = q->tail - q->head < QUEUE;
     if (ok) {
         Frame *f = &q->f[q->tail % QUEUE];
         f->data = malloc(len);
         memcpy(f->data, data, len);
         f->len = len;
+        f->at = mach_absolute_time();
         q->tail++;
     }
     pthread_mutex_unlock(&q->mu);
-    return ok;
+    return ok ? (empty ? 1 : 2) : 0;
 }
 
 /* HV_NET_LOG: one line per frame (ethertype, IP protocol, ports). */
@@ -112,7 +127,14 @@ static slirp_ssize_t send_packet(const void *buf, size_t len, void *opaque) {
     (void)opaque;
     if (len > MAX_FRAME) return (slirp_ssize_t)len;
     log_frame("rx", buf, (uint32_t)len);
-    if (push(&to_guest, buf, (uint32_t)len)) hv_machine_wake(machine);
+    int r = push(&to_guest, buf, (uint32_t)len);
+    if (r == 0) hv_net_rx_dropped++;      /* the guest's queue was full: the frame is lost */
+    else hv_machine_wake(machine);        /* always: the CPU may have no receive buffer to
+                                             deliver into, and the retry needs another tick.
+                                             Waking only when the queue was empty left the
+                                             frame waiting for an unrelated tick: the device
+                                             log 2026-11-11: the download ran at 128 KB/s,
+                                             one frame per tick. */
     return (slirp_ssize_t)len;
 }
 
@@ -228,7 +250,7 @@ static void *net_thread(void *unused) {
         /* What the guest sent since. */
         for (;;) {
             pthread_mutex_lock(&to_host.mu);
-            Frame f = {0, NULL};
+            Frame f = {0}; /* len 0, at 0, data NULL: the empty queue */
             if (to_host.head != to_host.tail) f = to_host.f[to_host.head++ % QUEUE];
             pthread_mutex_unlock(&to_host.mu);
             if (!f.data) break;
@@ -243,10 +265,16 @@ static void *net_thread(void *unused) {
 static void dns_send(const uint8_t *frame, uint32_t len, int guest) {
     if (guest) {
         log_frame("rx dns", frame, len);
-        if (push(&to_guest, frame, len)) hv_machine_wake(machine);
-    } else if (push(&to_host, frame, len)) {
-        char c = 0;
-        (void)!write(wake_pipe[1], &c, 1);
+        int r = push(&to_guest, frame, len);
+        if (r == 0) hv_net_rx_dropped++;
+        else hv_machine_wake(machine);
+    } else {
+        int r = push(&to_host, frame, len);
+        if (r == 0) hv_net_tx_dropped++;
+        else if (r == 1) {
+            char c = 0;
+            (void)!write(wake_pipe[1], &c, 1);
+        }
     }
 }
 
@@ -256,7 +284,9 @@ static void transmit(void *opaque, const uint8_t *frame, uint32_t len) {
     hv_net_tx_frames++;
     log_frame("tx", frame, len);
     if (hv_dns_proxy_take(frame, len, dns_send)) return;
-    if (push(&to_host, frame, len)) {
+    int r = push(&to_host, frame, len);
+    if (r == 0) hv_net_tx_dropped++;      /* the network thread's queue was full: the frame is lost */
+    else if (r == 1) {
         char c = 0;
         (void)!write(wake_pipe[1], &c, 1);
     }
@@ -264,19 +294,32 @@ static void transmit(void *opaque, const uint8_t *frame, uint32_t len) {
 
 void hv_net_poll(void) {
     if (!net) return;
+    /* Deliver every frame the guest has a buffer for, then raise ONE
+       interrupt: an interrupt per frame costs the guest a trap and a driver
+       call each time (the device log: 5.7K frames/s, so 5.7K interrupts/s),
+       and the send side already drains its queue in one go. */
+    int delivered = 0;
+    hv_net_polls++;
     for (;;) {
         pthread_mutex_lock(&to_guest.mu);
-        Frame f = {0, NULL};
+        Frame f = {0}; /* len 0, at 0, data NULL: the empty queue */
         if (to_guest.head != to_guest.tail) f = to_guest.f[to_guest.head % QUEUE];
         pthread_mutex_unlock(&to_guest.mu);
-        if (!f.data) return;
-        if (!hv_virtio_net_receive(net, f.data, f.len)) return; /* no buffer posted yet: try again later */
+        if (!f.data) break;
+        if (!hv_virtio_net_receive(net, f.data, f.len)) { /* no buffer posted yet: try again later */
+            hv_net_nobuf++;
+            break;
+        }
+        delivered++;
         hv_net_rx_frames++;
+        hv_net_delivered++;
+        hv_net_wait_ticks += mach_absolute_time() - f.at;
         pthread_mutex_lock(&to_guest.mu);
         to_guest.head++;
         pthread_mutex_unlock(&to_guest.mu);
         free(f.data);
     }
+    if (delivered) hv_virtio_net_kick(net);
 }
 
 int hv_net_attach(HvMachine *m, HvVirtioNet *n) {

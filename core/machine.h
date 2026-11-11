@@ -60,7 +60,7 @@ typedef struct HvBlock {
 
 #define HV_MAX_RAM 8
 #define HV_MAX_MMIO 48
-#define HV_BLOCK_HASH (1 << 21) /* one bucket per block: chains are walked on every front-cache miss */
+#define HV_BLOCK_HASH (1 << 18) /* the block hash's smallest size; it is sized from the JIT region (machine.c) */
 #define HV_JC_BITS 16
 #define HV_MAX_BLOCKS (3 << 20) /* a macOS boot runs well over a million distinct blocks; a full flush retranslates them all */
 #define HV_PROF_RING (1 << 16)
@@ -224,7 +224,8 @@ typedef struct HvMachine {
     int nmmio;
 
     HvJitRegion jit;
-    HvBlock *hash[HV_BLOCK_HASH];
+    HvBlock **hash;         /* the block hash: one bucket per block the JIT region can hold, so the chains stay short */
+    uint32_t hash_mask;     /* hash_size - 1; the hash is a power of two */
     HvBlock *blocks;
     int nblocks;
     uint32_t max_blocks, max_slots; /* sized from the JIT region (machine.c) */
@@ -295,9 +296,9 @@ typedef struct HvMachine {
     uint64_t cntvoff;
 } HvMachine;
 
-static inline uint32_t hv_block_hash(uint64_t va, uint64_t pa, uint32_t flags) {
+static inline uint32_t hv_block_hash(uint64_t va, uint64_t pa, uint32_t flags, uint32_t mask) {
     uint64_t h = (va >> 2) ^ (pa >> 2) * 0x9e3779b97f4a7c15ull ^ flags;
-    return (uint32_t)(h ^ (h >> 29)) & (HV_BLOCK_HASH - 1);
+    return (uint32_t)(h ^ (h >> 29)) & mask;
 }
 
 /* Lock-free: blocks are only added (release store) until a flush, which stops every CPU. */
@@ -355,7 +356,7 @@ uint64_t hv_cpu_post_ijc_page(HvCpu *target, uint64_t v);
    forget the return predictions and those targets (mmu.c). */
 void hv_ijc_drop_code_page(HvCpu *cpu, uint64_t v);
 /* Wait until target has done everything up to seq (or is parked, and will before it runs). */
-void hv_cpu_sync(HvCpu *self, HvCpu *target, uint64_t seq);
+void hv_cpu_sync_all(HvCpu *self, HvCpu **targets, uint64_t *seqs, int n); /* wait for every CPU's ack at once */
 /* The owner: do what other CPUs asked. */
 void hv_cpu_process_requests(HvCpu *cpu);
 void hv_cpu_ack_wake(HvCpu *cpu);

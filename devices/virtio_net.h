@@ -14,8 +14,15 @@ typedef struct HvVirtioNet {
 } HvVirtioNet;
 
 HvVirtioNet *hv_virtio_net_create(HvMachine *m, HvPcie *bus, const uint8_t mac[6]);
-/* Returns 0 if the guest had no receive buffer posted (the caller keeps the frame for later). */
+/* Delivers one frame into a posted receive buffer and marks it used. The
+   interrupt is NOT raised here: the caller delivers a whole batch and raises
+   one interrupt for it (an interrupt per frame costs the guest a trap and a
+   driver call each time, and the send side already drains its queue in one go).
+   Returns 0 if the guest had no receive buffer posted (the caller keeps the
+   frame for later). */
 int hv_virtio_net_receive(HvVirtioNet *n, const uint8_t *frame, uint32_t len);
+/* Tell the guest its receive queue has work: one interrupt for a batch. */
+void hv_virtio_net_kick(HvVirtioNet *n);
 void hv_virtio_net_set_link(HvVirtioNet *n, int up);
 
 #endif

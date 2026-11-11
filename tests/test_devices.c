@@ -407,6 +407,21 @@ static void test_virtio_net(void) {
     uint32_t used_len;
     memcpy(&used_len, ram(rxq + 0x2000 + 8), 4);
     check("RX used length", used_len, 76);
+    /* A batch: two frames into two posted buffers, and ONE interrupt for both
+       (an interrupt per frame costs the guest a trap and a driver call each
+       time; the send side already drains its queue in one go). */
+    uint16_t used_before = used_idx(rxq);
+    rd8(bar + 0x1000); /* clear the ISR */
+    put_desc(rxq, 1, buf + 0x2000, 2048, 2, 0);
+    put_desc(rxq, 2, buf + 0x3000, 2048, 2, 0);
+    offer(rxq, 1);
+    offer(rxq, 2);
+    check("RX batch: first frame", hv_virtio_net_receive(board.net, frame, 64), 1);
+    check("RX batch: second frame", hv_virtio_net_receive(board.net, frame, 64), 1);
+    check("RX batch: both in the used ring", used_idx(rxq) - used_before, 2);
+    check("RX batch: no interrupt yet", rd8(bar + 0x1000), 0);
+    hv_virtio_net_kick(board.net);
+    check("RX batch: one interrupt for the batch", rd8(bar + 0x1000), 1);
 }
 
 /* The memory balloon: a new target reaches the driver (config change interrupt), inflated 16 KB pages go back

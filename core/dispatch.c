@@ -61,7 +61,7 @@ void hv_flush_blocks(HvMachine *m) {
             hv_ret_clear(m->cpus[i]); /* they point at code that is going */
             memset(m->percpu[i].jc, 0, sizeof m->percpu[i].jc);
         }
-    memset(m->hash, 0, sizeof m->hash);
+    memset(m->hash, 0, ((size_t)m->hash_mask + 1) * sizeof *m->hash);
     m->nblocks = 0;
     m->nslots = 0;
     m->nxchained = 0;
@@ -122,7 +122,7 @@ static uint32_t block_flags(HvCpu *cpu) {
    store, until a flush, which stops every CPU); making one takes the
    translation lock. Returns NULL if the translations must all be dropped first
    (m->flush_pending is set: the dispatcher does that, then tries again). */
-#define hash_of hv_block_hash
+#define hash_of(va, pa, flags, mask) hv_block_hash(va, pa, flags, mask)
 #define find hv_block_find
 /* HV_BLOCK_DUMP=file: every 64th (HV_BLOCK_DUMP_EVERY) translated block (guest and host words) for
    bench/hvdis.py, to see what the translator makes of real code. */
@@ -156,7 +156,7 @@ static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, con
     __typeof__(cpu->pc_state->jc[0]) *jc = cpu->pc_state->jc;
     HvBlock *c = jc[j].va == va ? jc[j].b : NULL;
     if (c && c->pa == pa && c->flags == flags && c->ram->page_gen[c->pg] == c->gen) return c;
-    uint32_t h = hash_of(va, pa, flags);
+    uint32_t h = hash_of(va, pa, flags, m->hash_mask);
     HvRam *ram = hv_ram_lookup(m, pa);
     uint64_t pg = (pa - ram->pa) >> HV_TLB_PAGE_BITS;
     uint32_t gen = __atomic_load_n(&ram->page_gen[pg], __ATOMIC_ACQUIRE);
@@ -694,7 +694,7 @@ static void print_stats(HvCpu *cpu, int force) {
         { /* block hash health: chain lengths and how much of it is stale */
             uint64_t used = 0, stale = 0, maxlen = 0, sumsq = 0;
             uint32_t worst = 0;
-            for (uint32_t h = 0; h < HV_BLOCK_HASH; h++) {
+            for (uint32_t h = 0; h <= m->hash_mask; h++) {
                 uint64_t len = 0;
                 for (HvBlock *b = m->hash[h]; b; b = b->next) {
                     len++;
@@ -704,9 +704,9 @@ static void print_stats(HvCpu *cpu, int force) {
                 sumsq += len * len;
                 if (len > maxlen) maxlen = len, worst = h;
             }
-            fprintf(stderr, "  block hash: %llu buckets used, %llu stale blocks, max chain %llu, mean walk %.1f\n",
-                    (unsigned long long)used, (unsigned long long)stale, (unsigned long long)maxlen,
-                    m->nblocks ? (double)sumsq / m->nblocks : 0.0);
+            fprintf(stderr, "  block hash: %llu buckets used of %llu, %llu stale blocks, max chain %llu, mean walk %.1f\n",
+                    (unsigned long long)used, (unsigned long long)m->hash_mask + 1, (unsigned long long)stale,
+                    (unsigned long long)maxlen, m->nblocks ? (double)sumsq / m->nblocks : 0.0);
             int k = 0;
             for (HvBlock *b = m->hash[worst]; b && k < 6; b = b->next, k++)
                 fprintf(stderr, "    worst: va %llx pa %llx flags %x gen %u/%u\n", (unsigned long long)b->va,

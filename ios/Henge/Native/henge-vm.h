@@ -64,6 +64,8 @@ long henge_vm_balloon(long target_mb);
 /* Progress, for the session screen. */
 uint64_t henge_vm_blocks(void);            /* blocks the CPUs entered */
 uint64_t henge_vm_net_frames(int sent);    /* Ethernet frames out (sent = 1) and in */
+uint64_t henge_vm_net_dropped(int sent);  /* frames lost to a full queue (sent = 1 is the guest's, 0 the host's) */
+uint64_t henge_vm_net_delivery(int which); /* 0 polls, 1 frames delivered, 2 polls with no buffer to deliver into, 3 the total arrival-to-delivery wait in host ticks */
 uint64_t henge_vm_dns(int which);          /* guest DNS queries answered through iOS's resolver (0), handed to libslirp (1), unanswered in time (2) */
 int henge_vm_cpus_on(void);                /* CPUs the guest has started */
 int henge_vm_guest_el0(void);              /* any CPU running user code right now */

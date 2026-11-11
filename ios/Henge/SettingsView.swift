@@ -21,6 +21,7 @@ struct SettingsView: View {
     @AppStorage(EngineTuning.warmReclaimKey) private var warmReclaim = false
     @AppStorage(EngineTuning.bootFastKey) private var bootFast = false
     @AppStorage(EngineTuning.fastmemRecoverKey) private var fastmemRecover = false
+    @AppStorage(EngineTuning.pvgVblankKey) private var pvgVblank = false
     @AppStorage(JITBootstrap.codeCacheKey) private var codeCacheMB = JITBootstrap.defaultCodeCacheMB
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
     @AppStorage(InstantResume.key) private var instantResume = false
@@ -145,6 +146,12 @@ struct SettingsView: View {
                     Text("A bigger code cache empties less often and takes more memory (about 1.75 times its size); Henge picks one by its memory limit: 1.5 GB where there is plenty, 512 MB where there is little. Applies the next time Henge opens. If JIT stops turning on, or a Mac closes Henge during setup, choose a smaller one.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Text("macOS draws a frame for every refresh: 30 Hz leaves the most of the emulated CPU to apps, at the cost of choppier animation; 60 Hz is smoother. Faster disk writes order them without waiting for a full sync; a sudden power loss could lose the last ones. Quicker wake keeps an idle CPU watching for work for 50 µs, at some battery cost. Superblocks let translated code run past conditional branches. Changes apply the next time a Mac starts.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                .listRowBackground(Desk.card)
+                Section("Display") {
+                    Toggle("Display refresh events (experimental)", isOn: $pvgVblank)
+                    Text("macOS asks the display for a refresh event (event 8) while something waits on the display's timing, and a dynamic wallpaper stops updating without it: it keeps up while something else draws. Henge then sends the event at the display's rate while the guest asks for it. Quit and reopen Henge after switching.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .listRowBackground(Desk.card)

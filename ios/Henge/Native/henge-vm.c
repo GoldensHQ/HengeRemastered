@@ -346,6 +346,22 @@ uint64_t henge_vm_net_frames(int sent) {
     pthread_rwlock_unlock(&api_lock);
     return result;
 }
+uint64_t henge_vm_net_dropped(int sent) {
+    pthread_rwlock_rdlock(&api_lock);
+    uint64_t result = sent ? hv_net_tx_dropped : hv_net_rx_dropped;
+    pthread_rwlock_unlock(&api_lock);
+    return result;
+}
+/* The delivery path's counters: polls (how often the guest's buffers were looked at),
+   frames delivered, polls that found no buffer to deliver into (the frame waits for the
+   next poll), and the total wait from a frame's arrival to its delivery in host ticks
+   (24 per microsecond). */
+uint64_t henge_vm_net_delivery(int which) {
+    pthread_rwlock_rdlock(&api_lock);
+    uint64_t n[4] = {hv_net_polls, hv_net_delivered, hv_net_nobuf, hv_net_wait_ticks};
+    pthread_rwlock_unlock(&api_lock);
+    return which >= 0 && which < 4 ? n[which] : 0;
+}
 int henge_vm_cpus_on(void) {
     if (!lock_running()) return 0;
     int n = 0;

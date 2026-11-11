@@ -675,7 +675,9 @@ struct SessionView: View {
             if tick % 10 == 0 {
                 let gpuFrames = henge_vm_gpu_frames()
                 HengeLog.log("perf", "blocks/s \(String(format: "%.0f", blocksPerSecond)), GPU frames/10s \(gpuFrames &- lastGPUFrames), "
-                             + "network tx \(framesOut), rx \(framesIn), dns \(henge_vm_dns(0)) answered \(henge_vm_dns(2)) unanswered, "
+                             + "network tx \(framesOut), rx \(framesIn), dropped in \(henge_vm_net_dropped(0)) out \(henge_vm_net_dropped(1)), "
+                             + "polls \(henge_vm_net_delivery(0)) nobuf \(henge_vm_net_delivery(2)) wait \(henge_vm_net_delivery(3) / 24000) ms, "
+                             + "dns \(henge_vm_dns(0)) answered \(henge_vm_dns(2)) unanswered, "
                              + "thermal \(Self.thermalLabel(heat))")
                 lastGPUFrames = gpuFrames
                 JITBootstrap.releaseLingeringDebugger()
