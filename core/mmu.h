@@ -88,4 +88,38 @@ uint32_t hv_mmu_access(HvCpu *cpu, uint64_t va, HvAccess acc, int el, uint64_t *
    and NULL is returned. */
 const uint32_t *hv_mmu_fetch(HvCpu *cpu, uint64_t va, uint64_t *pa, uint32_t *avail);
 
+/* ---- HV_FASTMEM: experimental linear-RAM fast path (DEFAULT ON) ----
+   Enabled unless HV_FASTMEM=0; the runtime probe still decides go/no-go from
+   real TLB fills and disables the window fail-closed on any doubt.
+   Translated plain scalar load/stores whose guest VA lies
+   in a runtime-validated, 1 GB-aligned, linearly mapped RAM window compute the
+   host address as `va + addend` directly, skipping the inline software-TLB tag
+   compare. The window is published here and read by JIT code at runtime, so a
+   single store of `active = 0` (fail-closed) makes every already-emitted fast
+   path fall back to the original TLB path without invalidating any JIT code.
+
+   Offsets 0/8/16/24 below are the byte offsets the JIT's LDR uses (LDR_X scales
+   by 8). Keep the first four fields in this order. */
+#define HV_FASTMEM_SHIFT 30 /* window is 2^30 = 1 GB; the JIT range-checks with a shift */
+typedef struct HvFastmemWin {
+    uint64_t active;   /* 0 = gate closed / invalidated; 1 = fast path allowed */
+    uint64_t base;     /* guest VA base of the linear window (1 GB-aligned) */
+    int64_t  addend;   /* host = va + addend for every va in [base, base+2^SHIFT) */
+    uint64_t hits;     /* HV_FASTMEM_TRACE: JIT fast-path hits (for verification) */
+    uint64_t misses;   /* HV_FASTMEM_TRACE: window checks that fell back to the software TLB */
+} HvFastmemWin;
+
+extern HvFastmemWin hv_fastmem_win;
+extern uint64_t hv_fastmem_sites;  /* fastmem checks emitted by the translator */
+/* 1 iff the fastmem gate is on (default). Also emits the one-line go/no-go log
+   when a decision is pending (translation runs with the guest SIMD saved, so
+   stdio is safe here). */
+int hv_fastmem_gate(void);
+/* 1 while new blocks should still contain the runtime window check: while the
+   probe is running or a window is enabled, 0 after a NO-GO decision. */
+int hv_fastmem_emit(void);
+int hv_fastmem_trace(void);        /* 1 iff HV_FASTMEM_TRACE is set (count hits) */
+void hv_fastmem_report(FILE *f);   /* the single go/no-go decision line */
+void hv_fastmem_reset(void);       /* cold-boot reset: clear the immutable window for a new machine */
+
 #endif

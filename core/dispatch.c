@@ -15,7 +15,34 @@
 #include "sysreg.h"
 #include "translate.h"
 
+/* HV_WARM_RECLAIM=1: after a full JIT flush, retranslate the (va, pa, flags)
+   triples that were hot before it, one per dispatcher turn, instead of waiting
+   for the guest to hit every one cold. Experimental and off by default: no
+   change to the region layout, slots or chains, and lookup() revalidates each
+   entry (hash + page_gen) before publishing anything. */
+#define HV_WARM_N 256
+typedef struct {
+    HvMachine *m;
+    uint64_t va[HV_WARM_N], pa[HV_WARM_N];
+    uint32_t flags[HV_WARM_N];
+    uint32_t n, pending, skip;
+    int on;
+} WarmState;
+static WarmState warm = {.on = -1};
+static void warm_step(HvCpu *cpu, HvMachine *m);
+
+static void warm_note(HvMachine *m, uint64_t va, uint64_t pa, uint32_t flags) {
+    if (warm.on < 0) warm.on = getenv("HV_WARM_RECLAIM") != NULL;
+    if (!warm.on) return;
+    if (warm.m != m) { warm.m = m, warm.n = 0, warm.pending = 0; }
+    if (++warm.skip & 15) return; /* sample 1 in 16 hot lookups */
+    uint32_t i = warm.n++ & (HV_WARM_N - 1);
+    warm.va[i] = va, warm.pa[i] = pa, warm.flags[i] = flags;
+}
+
 void hv_flush_blocks(HvMachine *m) {
+    if (warm.on == 1 && warm.m == m)
+        warm.pending = warm.n < HV_WARM_N ? warm.n : HV_WARM_N;
     /* Every other CPU is parked (stop_the_world): the one moment the TLB layout can change. */
     if ((hv_knob[HV_K_TLBT] != 0) != hv_tlb_tmajor) {
         hv_tlb_tmajor = hv_knob[HV_K_TLBT] != 0;
@@ -136,6 +163,7 @@ static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, con
     HvBlock *b = find(m, h, va, pa, flags, gen);
     if (b) {
         jc[j].va = va, jc[j].b = b;
+        warm_note(m, va, pa, flags);
         return b;
     }
 
@@ -217,6 +245,21 @@ flush:
     pthread_mutex_unlock(&m->tr_mu);
     hv_machine_kick_all(m);
     return NULL;
+}
+
+static void warm_step(HvCpu *cpu, HvMachine *m) {
+    if (warm.on != 1 || !warm.pending || warm.m != m) return;
+    if (m->flush_pending || __atomic_load_n(&m->stw_active, __ATOMIC_SEQ_CST)) return;
+    uint32_t i = (--warm.pending) & (HV_WARM_N - 1);
+    uint64_t pa = warm.pa[i];
+    const uint8_t *host = hv_phys_ptr(m, pa, 4);
+    if (!host) return;
+    uint64_t off = pa & ((1ull << HV_TLB_PAGE_BITS) - 1);
+    uint32_t avail = (uint32_t)(((1ull << HV_TLB_PAGE_BITS) - off) / 4);
+    if (!avail) return;
+    /* Same entry point a normal dispatcher miss uses: it may find the block
+       already there, retranslate it, or ask for another flush. All are safe. */
+    lookup(cpu, warm.va[i], pa, warm.flags[i], (const uint32_t *)host, avail);
 }
 
 /* WFE. xnu's spin loops arm the exclusive monitor on the lock word (LDAXR)
@@ -585,6 +628,7 @@ static void print_stats(HvCpu *cpu, int force) {
     uint64_t zero = 0;
     __asm__ volatile("msr fpcr, %0" ::"r"(zero));
     static HvStats last;
+    static uint64_t last_fm_hits, last_fm_misses;
     HvMachine *m = cpu->m;
     uint64_t now = mach_absolute_time();
     if (!start_t) start_t = last_t = now;
@@ -594,15 +638,22 @@ static void print_stats(HvCpu *cpu, int force) {
     }
     double dt = (double)(now - last_t) / 24e6;
     HvStats *s = &m->stats;
+    /* HV_FASTMEM_TRACE: how often the linear window actually caught an access.
+       Zero behaviour change when the trace knob is off (the JIT emits no counters). */
+    uint64_t fh_now = __atomic_load_n(&hv_fastmem_win.hits, __ATOMIC_RELAXED);
+    uint64_t fm_now = __atomic_load_n(&hv_fastmem_win.misses, __ATOMIC_RELAXED);
+    double fh = (double)(fh_now - last_fm_hits), fmm = (double)(fm_now - last_fm_misses);
+    last_fm_hits = fh_now, last_fm_misses = fm_now;
 #define RATE(f) ((double)(s->f - last.f) / dt)
     fprintf(stderr,
             "stats %5.0fs: blocks %.2fM/s, translated %.0f/s (again: va %.0f%% va+pa %.0f%%; %.0f%% of time, %.1f insns, %.1fx), slow mem %.0fK/s, mrs %.0fK/s msr %.0fK/s sys %.0fK/s, "
-            "exc %.0f/s irq %.0f/s, tlb flush %.0f/s, fetch walks %.0fK/s, wfi %.0f/s (%.0f%% idle), flushes %.0f/s (smc %.0f ic %.0f full %.0f), blocks held %d (%.0f MB, %llu full flushes), chained %.0f/s ijc fills %.0fK/s resets %.0f/s, el%u pc %llx\n",
+            "exc %.0f/s irq %.0f/s, tlb flush %.0f/s, fetch walks %.0fK/s, wfi %.0f/s (%.0f%% idle), flushes %.0f/s (smc %.0f ic %.0f full %.0f), blocks held %d (%.0f MB, %llu full flushes), chained %.0f/s ijc fills %.0fK/s resets %.0f/s, fastmem %.0fK/s hit %.0f%% miss %.0fK/s, el%u pc %llx\n",
             (double)(now - start_t) / 24e6, RATE(blocks) / 1e6, RATE(translations), 100.0 * RATE(retrans_va) / (RATE(translations) + 1e-9), 100.0 * RATE(retrans_vapa) / (RATE(translations) + 1e-9), 100.0 * (double)(s->translate_ticks - last.translate_ticks) / (double)(now - last_t), RATE(translated_insns) / (RATE(translations) + 1e-9), RATE(translated_words) / (RATE(translated_insns) + 1e-9), RATE(helper[HV_OP_MEM]) / 1e3,
             RATE(helper[HV_OP_MRS]) / 1e3, RATE(helper[HV_OP_MSR]) / 1e3, RATE(helper[HV_OP_SYS]) / 1e3,
             RATE(exceptions), RATE(interrupts), RATE(tlb_flushes), RATE(fetch_walks) / 1e3, RATE(wfi),
             100.0 * (double)(s->wfi_ticks - last.wfi_ticks) / (double)(now - last_t), RATE(block_flushes), RATE(flush_smc),
-            RATE(flush_ic), RATE(flush_full), m->nblocks, (double)m->jit.used * 4 / (1 << 20), (unsigned long long)s->flush_full, RATE(chained), RATE(ijc_fills) / 1e3, RATE(ijc_resets), cpu->el,
+            RATE(flush_ic), RATE(flush_full), m->nblocks, (double)m->jit.used * 4 / (1 << 20), (unsigned long long)s->flush_full, RATE(chained), RATE(ijc_fills) / 1e3, RATE(ijc_resets),
+            fh / 1e3 / dt, 100.0 * fh / (fh + fmm + 1e-9), fmm / 1e3 / dt, cpu->el,
             (unsigned long long)cpu->pc);
     {
         double tot = 0;
@@ -947,6 +998,7 @@ static int run_loop(HvCpu *cpu, int one) {
             prev_b = NULL;
             continue;
         }
+        warm_step(cpu, m);
         hv_cpu_process_requests(cpu);
         if (cpu->halted) return HV_EXIT_HALT;
         if (cpu->off) {

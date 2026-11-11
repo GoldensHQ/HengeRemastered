@@ -14,6 +14,13 @@ struct SettingsView: View {
     @AppStorage(EngineTuning.fastFlushKey) private var fastFlush = true
     @AppStorage(EngineTuning.wfiSpinKey) private var wfiSpin = false
     @AppStorage(EngineTuning.superblocksKey) private var superblocks = false
+    @AppStorage(EngineTuning.fastmemKey) private var fastmem = false
+    @AppStorage(EngineTuning.lateSwitchFlushKey) private var lateSwitchFlush = false
+    @AppStorage(EngineTuning.fastmemTraceKey) private var fastmemTrace = true
+    @AppStorage(EngineTuning.fastmemPickKey) private var fastmemPick = false
+    @AppStorage(EngineTuning.warmReclaimKey) private var warmReclaim = false
+    @AppStorage(EngineTuning.bootFastKey) private var bootFast = false
+    @AppStorage(EngineTuning.fastmemRecoverKey) private var fastmemRecover = false
     @AppStorage(JITBootstrap.codeCacheKey) private var codeCacheMB = JITBootstrap.defaultCodeCacheMB
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
     @AppStorage(InstantResume.key) private var instantResume = false
@@ -113,6 +120,23 @@ struct SettingsView: View {
                     Toggle("Faster disk writes", isOn: $fastFlush)
                     Toggle("Quicker wake from idle", isOn: $wfiSpin)
                     Toggle("Superblocks (experimental)", isOn: $superblocks)
+                    Toggle("Fastmem (experimental)", isOn: $fastmem)
+                    Text("Lets the emulator skip its address-translation table for RAM that maps linearly to host memory, which speeds up memory-bound workloads like WebGL. Henge verifies the mapping at launch and falls back automatically if it cannot; changes apply the next time a Mac starts.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("Late switch flush (experimental)", isOn: $lateSwitchFlush)
+                    Text("Skips a process switch's whole-TLB flush, including ones that arrive 20-200 µs late. Off does every switch flush: the engine's default since a checked skip on the phone found a kept user entry out of date. In the log, 'left out N (M of them late)' shows whether it did anything: M above zero means it did. Changes apply the next time a Mac starts.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("Fastmem hit% trace (diagnostic)", isOn: $fastmemTrace)
+                    Text("Counts linear-window hits and misses so the log's 'fastmem X K/s hit Y%' is a real number. On by default in this build for measuring; it adds a few instructions to every memory access, so turn it off before judging speed. Quit and reopen Henge after switching.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("Recover fastmem after a TLB flush (experimental)", isOn: $fastmemRecover)
+                    Text("Normally one full TLB flush turns the linear-window fast path off for the whole launch. This re-verifies the window instead, as often as it takes, and logs each DISABLED (reprobing) / RE-ENABLED. The window is only used again after the same base and addend verify again, so a re-check cannot enable an unverified window. Changes the fail-closed lifetime, so off by default; quit and reopen Henge after switching.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("Busiest fastmem window (experimental)", isOn: $fastmemPick)
+                    Toggle("Prewarm hot blocks after a flush (experimental)", isOn: $warmReclaim)
+                    Toggle("Lighter boot display (experimental)", isOn: $bootFast)
+                    Text("Four A/B probes, all off by default. Turn on one at a time and compare 'fastmem ... hit %', 'again: va', 'chain fill' and the boot frame rate. Quit and reopen Henge after switching any of them.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Picker("Code cache", selection: $codeCacheMB) {
                         Text("512 MB").tag(512)
                         Text("1 GB").tag(1024)

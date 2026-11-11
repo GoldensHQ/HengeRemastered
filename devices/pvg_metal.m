@@ -1141,6 +1141,9 @@ static void sync_iosurface(HvObject *s) {
     objs[@(ref)] = o;
     uint32_t type = e[0] & 0xff, size = e[0] >> 8;
     uint64_t at = (uint64_t)e[2] << 32 | e[1];
+    if (getenv("HV_PVG_SURFACE_LOG"))
+        fprintf(stderr, "pvg-surface-log: object task %u ref %u type %u size %u at %llx\n",
+                task, ref, type, size, (unsigned long long)at);
     switch (type) {
     case OBJ_BUFFER: [self makeBuffer:o at:at task:task]; break;
     case OBJ_TEXTURE: case 3: /* 3: macOS 13's driver, the same {length, page, layout, mips, record} entry */
@@ -2404,7 +2407,15 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
 
 - (void)showOnLayer:(uint64_t)mapping {
     HvObject *surface = hv_pvg_lite_old_driver(lite) ? [self currentSurface:mapping] : (surfaces[@(mapping)] ?: [self newSurface:mapping]); /* not met yet: a resumed machine's screen */
-    if (!surface) { [self complain:[NSString stringWithFormat:@"swap to unknown surface %llu", mapping]]; return; }
+    if (!surface) {
+        if (getenv("HV_PVG_SURFACE_LOG")) {
+            NSMutableString *keys = [NSMutableString stringWithString:@" surfaces-known:"];
+            for (NSNumber *k in surfaces) [keys appendFormat:@" %llu", k.unsignedLongLongValue];
+            fprintf(stderr, "pvg-surface-log: showOnLayer unknown %llu old_driver=%d;%s\n", mapping, hv_pvg_lite_old_driver(lite), keys.UTF8String);
+        }
+        [self complain:[NSString stringWithFormat:@"swap to unknown surface %llu", mapping]];
+        return;
+    }
     on_screen = mapping;
     BOOL half = surface->fourcc == 'RGhA';
     if (!screen_tex) fprintf(stderr, "hengevm: display scanout format %s (%ux%u)\n",
@@ -2593,7 +2604,12 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
         [self showOnLayer:mapping];
         return;
     }
-    if (now - last_capture < 0.066) { /* 15 a second is plenty until this is GPU work */
+    /* HV_BOOT_FAST: while there is no layer, every capture here copies the whole
+       frame twice on the CPU. Five a second is still enough for a boot progress
+       bar; off by default keeps the original 15 a second. */
+    static int boot_fast = -1;
+    if (boot_fast < 0) boot_fast = getenv("HV_BOOT_FAST") != NULL;
+    if (now - last_capture < (boot_fast ? 0.2 : 0.066)) { /* 15 a second is plenty until this is GPU work */
         late_mapping = mapping, late = YES;
         if (!late_queued) {
             late_queued = YES;
@@ -2606,7 +2622,15 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
     }
     late = NO;
     HvObject *surface = hv_pvg_lite_old_driver(lite) ? [self currentSurface:mapping] : (surfaces[@(mapping)] ?: [self newSurface:mapping]); /* not met yet: a resumed machine's screen */
-    if (!surface) { [self complain:[NSString stringWithFormat:@"swap to unknown surface %llu", mapping]]; return; }
+    if (!surface) {
+        if (getenv("HV_PVG_SURFACE_LOG")) {
+            NSMutableString *keys = [NSMutableString stringWithString:@" surfaces-known:"];
+            for (NSNumber *k in surfaces) [keys appendFormat:@" %llu", k.unsignedLongLongValue];
+            fprintf(stderr, "pvg-surface-log: present unknown %llu old_driver=%d;%s\n", mapping, hv_pvg_lite_old_driver(lite), keys.UTF8String);
+        }
+        [self complain:[NSString stringWithFormat:@"swap to unknown surface %llu", mapping]];
+        return;
+    }
     last_capture = now;
     [last_cb waitUntilCompleted]; /* the CPU copies the pixels here, so the GPU must be done with them */
     NSUInteger bpp = surface->fourcc == 'RGhA' ? 8 : 4, row = surface->row;
@@ -2796,6 +2820,11 @@ void hv_pvg_metal_submit(HvPvgMetal *m, HvPvgLite *lite, uint32_t ch, uint32_t *
                     if (op == 8 && n >= 16) {
                         uint64_t shown = (uint64_t)args[3] << 32 | args[2];
                         if (r->tracing) fprintf(stderr, "trace: swap to %llu\n", shown);
+                        if (getenv("HV_PVG_SURFACE_LOG")) {
+                            fprintf(stderr, "pvg-surface-log: swap op8 args:");
+                            for (uint32_t i = 0; i < (n > 16 ? 16 : n); i++) fprintf(stderr, " %08x", args[i]);
+                            fprintf(stderr, "\n");
+                        }
                         cp_note_swap(r, shown, args, n);
                         [r present:shown];
                     }

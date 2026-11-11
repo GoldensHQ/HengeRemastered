@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Download macOS (or use a copy already on this device) and install it on a new Mac.
 struct InstallView: View {
@@ -16,6 +17,9 @@ struct InstallView: View {
     @State private var stageSeen = -1
     @State private var confirmDeleteDownload: MacOSRelease?
     @AppStorage("henge.cpus") private var cpus = 4
+    @State private var customIPSW: URL?
+    @State private var pickingIPSW = false
+    @State private var customError: String?
 
     var body: some View {
         NavigationStack {
@@ -75,8 +79,43 @@ struct InstallView: View {
                     }
                 if r.id != MacOSRelease.all.last?.id { Rectangle().fill(Desk.hairline).frame(height: 0.5) }
             }
+            Rectangle().fill(Desk.hairline).frame(height: 0.5)
+            Button {
+                if customIPSW == nil { pickingIPSW = true }
+                else { customIPSW = nil }
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Custom IPSW…").font(.system(size: 16, weight: .medium)).foregroundStyle(Desk.text)
+                        if let url = customIPSW {
+                            Text(url.lastPathComponent).font(.system(size: 13)).foregroundStyle(Desk.good)
+                        } else {
+                            Text("Pick a .ipsw already on this \(Device.name)").font(.system(size: 13)).foregroundStyle(Desk.dim)
+                        }
+                    }
+                    Spacer()
+                    if customIPSW != nil { Image(systemName: "checkmark").font(.system(size: 15, weight: .bold)).foregroundStyle(Desk.accentLight) }
+                }
+                .padding(.horizontal, 17)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
         .deskCard()
+        .fileImporter(isPresented: $pickingIPSW, allowedContentTypes: ipswTypes) { result in
+            switch result {
+            case .success(let url):
+                guard url.pathExtension.lowercased() == "ipsw" else {
+                    customError = "That file is not an .ipsw restore image."
+                    return
+                }
+                customError = nil
+                customIPSW = url
+            case .failure(let error):
+                customError = error.localizedDescription
+            }
+        }
         .id(refresh)
         .confirmationDialog("Delete this download?", isPresented: Binding(get: { confirmDeleteDownload != nil }, set: { if !$0 { confirmDeleteDownload = nil } }),
                             titleVisibility: .visible) {
@@ -84,6 +123,20 @@ struct InstallView: View {
                 if let r = confirmDeleteDownload { Installer.deleteImage(r) }
                 refresh += 1
             }
+        }
+
+        if customIPSW != nil {
+            Text("The IPSW must be a UniversalMac restore image (for virtual Macs); a device IPSW will not restore.")
+                .font(.system(size: 13)).foregroundStyle(Desk.dim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
+                .padding(.top, 8)
+        }
+        if let customError {
+            Text(customError).font(.system(size: 13)).foregroundStyle(Desk.bad)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
+                .padding(.top, 8)
         }
 
         DeskHeading("New Mac")
@@ -110,21 +163,29 @@ struct InstallView: View {
                     .padding(.horizontal, 17)
                     .padding(.bottom, 10)
             }
-            Rectangle().fill(Desk.hairline).frame(height: 0.5)
-            Toggle("Delete the download after", isOn: $deleteAfter)
-                .font(.system(size: 16))
-                .padding(.horizontal, 17)
-                .padding(.vertical, 10)
+            if customIPSW == nil {
+                Rectangle().fill(Desk.hairline).frame(height: 0.5)
+                Toggle("Delete the download after", isOn: $deleteAfter)
+                    .font(.system(size: 16))
+                    .padding(.horizontal, 17)
+                    .padding(.vertical, 10)
+            }
         }
         .deskCard()
 
-        Button(Installer.haveImage(release) ? "Install" : "Download and Install") {
-            installer.start(release, name: name.isEmpty ? "Mac" : name, ramMB: ramGB * 1024, cpus: cpus, keepImage: !deleteAfter)
+        Button(customIPSW == nil
+               ? (Installer.haveImage(release) ? "Install" : "Download and Install")
+               : "Install from IPSW") {
+            if let ipsw = customIPSW {
+                installer.startCustom(ipsw: ipsw, name: name.isEmpty ? "Mac" : name, ramMB: ramGB * 1024, cpus: cpus)
+            } else {
+                installer.start(release, name: name.isEmpty ? "Mac" : name, ramMB: ramGB * 1024, cpus: cpus, keepImage: !deleteAfter)
+            }
         }
         .buttonStyle(DeskButtonStyle(enabled: jitReady && !Device.chipTooOld))
         .disabled(!jitReady || Device.chipTooOld)
         .padding(.top, 20)
-        Text(Device.chipTooOld ? Device.chipTooOldText : jitReady ? "Keep Henge open and the \(Device.name) plugged in. Needs about \(ByteText.string(UInt64(Installer.spaceNeeded(release)))) free."
+        Text(Device.chipTooOld ? Device.chipTooOldText : jitReady ? "Keep Henge open and the \(Device.name) plugged in. Needs about \(ByteText.string(UInt64(customIPSW == nil ? Installer.spaceNeeded(release) : Installer.newMacBytes))) free."
                                 : JITBootstrap.lastFailure ?? "Turn on JIT first. \(jit.automaticDescription)")
             .font(.system(size: 13))
             .foregroundStyle(Desk.dim)
@@ -136,6 +197,11 @@ struct InstallView: View {
                 .buttonStyle(DeskButtonStyle())
                 .padding(.top, 12)
         }
+    }
+
+    private var ipswTypes: [UTType] {
+        if let t = UTType(filenameExtension: "ipsw") { return [t] }
+        return [.data]
     }
 
     private func versionRow(_ r: MacOSRelease) -> some View {
@@ -194,7 +260,7 @@ struct InstallView: View {
     }
 
     @ViewBuilder private var progress: some View {
-        Text("\(release.name) on this \(Device.name). Keep Henge open.")
+        Text("\(customIPSW?.deletingPathExtension().lastPathComponent ?? release.name) on this \(Device.name). Keep Henge open.")
             .font(.system(size: 16))
             .foregroundStyle(Desk.dim)
             .frame(maxWidth: .infinity, alignment: .leading)

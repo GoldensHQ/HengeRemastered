@@ -99,6 +99,8 @@ final class Installer: NSObject, ObservableObject {
 
     /// Free space an install takes: the new Mac's disk, and the download if it is not here yet.
     static func spaceNeeded(_ r: MacOSRelease) -> Int64 { (haveImage(r) ? 0 : max(r.bytes - (partSize(r) ?? 0), 0)) + r.macBytes }
+    /// An estimate for a custom IPSW, which has no MacOSRelease to ask.
+    static let newMacBytes: Int64 = 24 << 30
 
     func reset() { if !busy { phase = .idle } }
 
@@ -120,7 +122,7 @@ final class Installer: NSObject, ObservableObject {
             defer { UIApplication.shared.isIdleTimerDisabled = false; endGrace() }
             var made: VirtualMac?
             do {
-                try checkSpace(release)
+                try checkSpace(Self.spaceNeeded(release))
                 let rom = try await BootROM.file() // before the long download, so a problem shows up at once
                 HengeLog.log("install", "boot ROM ready")
                 let ipsw = try await download(release)
@@ -142,10 +144,47 @@ final class Installer: NSObject, ObservableObject {
         }
     }
 
-    private func checkSpace(_ r: MacOSRelease) throws {
+    /// Installs macOS from an IPSW the user picked on this device, skipping the download.
+    /// The file must be a UniversalMac restore image (the kind Apple publishes for virtual Macs);
+    /// a regular device IPSW will not restore on a virtual Mac. The picked file is never deleted.
+    func startCustom(ipsw: URL, name: String, ramMB: Int, cpus: Int) {
+        guard !busy else { return }
+        machineName = name
+        UIApplication.shared.isIdleTimerDisabled = true
+        grace = UIApplication.shared.beginBackgroundTask(withName: "Henge install") {
+            MainActor.assumeIsolated { Installer.shared.endGrace() }
+        }
+        Task {
+            let scoped = ipsw.startAccessingSecurityScopedResource()
+            defer {
+                UIApplication.shared.isIdleTimerDisabled = false
+                endGrace()
+                if scoped { ipsw.stopAccessingSecurityScopedResource() }
+            }
+            var made: VirtualMac?
+            do {
+                try checkSpace(Self.newMacBytes)
+                let rom = try await BootROM.file()
+                HengeLog.log("install", "boot ROM ready (custom IPSW \(ipsw.lastPathComponent))")
+                phase = .preparing
+                var mac = try prepare(name: name, ramMB: ramMB, rom: rom)
+                mac.osName = ipsw.deletingPathExtension().lastPathComponent.isEmpty ? "Custom IPSW" : ipsw.deletingPathExtension().lastPathComponent
+                made = mac
+                phase = .installing
+                try await install(mac, ipsw: ipsw, cpus: cpus)
+                HengeLog.log("install", "\(name): installed custom IPSW")
+                phase = .done("\(name) is installed from a custom IPSW. Quit Henge (swipe it away) and open it again, then tap Start.")
+            } catch {
+                HengeLog.log("install", "failed: \(error.localizedDescription)")
+                if let made, henge_vm_state() != 1 { try? FileManager.default.removeItem(at: made.directory) }
+                phase = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func checkSpace(_ needed: Int64) throws {
         let free = (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage ?? 0
-        let needed = Self.spaceNeeded(r)
         if free > 0 && free < needed {
             throw message("This install needs about \(ByteText.string(UInt64(needed))) free; this \(Device.name) has \(ByteText.string(UInt64(free))).")
         }

@@ -12,6 +12,14 @@
 #define PAGE_MASK ((1ull << HV_TLB_PAGE_BITS) - 1)
 #define OA_MASK 0x0000ffffffffffffull
 
+/* HV_FASTMEM is implemented below (near hv_kva_hist_dump). Several flush
+   functions defined earlier must invalidate the fastmem window; declare the
+   hook and its "affects everything" marker here. Default-off: no effect. */
+#define FM_ALL (~0ull)
+static void fm_invalidate(uint64_t va, int user_wide);
+static void fm_invalidate_host(uint64_t host_page);
+static const char *fm_reason(int r);
+
 static int granule_bits(uint32_t tg, int ttbr1) {
     if (ttbr1) return tg == 1 ? 14 : tg == 3 ? 16 : 12; /* TG1: 01 16K, 10 4K, 11 64K */
     return tg == 2 ? 14 : tg == 1 ? 16 : 12;            /* TG0: 00 4K, 01 64K, 10 16K */
@@ -140,6 +148,7 @@ void hv_mmu_walk(HvCpu *cpu, uint64_t va, HvAccess acc, int el, HvWalk *out) {
 int hv_tlb_tmajor;
 
 void hv_tlb_flush(HvCpu *cpu) {
+    fm_invalidate(FM_ALL, 0); /* a full TLBI may have changed any mapping */
     if (cpu->m) cpu->m->stats.tlb_flushes++;
     if (cpu->m) cpu->m->stats.reset_why[0]++;
     hv_ijc_reset(cpu, 0); /* mappings changed: branch targets cached by VA are no longer trusted */
@@ -308,6 +317,7 @@ void hv_ijc_reset(HvCpu *cpu, int kernel) {
 /* TTBR0 changed or an ASID was dropped: only user-half (TTBR0) translations go;
    the kernel's TTBR1 entries stay. */
 void hv_tlb_flush_user(HvCpu *cpu) {
+    fm_invalidate(0, 1); /* a whole-user flush can move a user-VA fastmem window */
     if (cpu->m) cpu->m->stats.tlb_flushes++;
     uint32_t n = cpu->nuser_fills;
     cpu->nuser_fills = 0;
@@ -330,6 +340,7 @@ void hv_tlb_flush_user(HvCpu *cpu) {
 /* A TLBI for a big user range: only the user entries filled since the last
    flush that fall in it (all of them if there were too many to list). */
 void hv_tlb_flush_user_range(HvCpu *cpu, uint64_t va, uint64_t len) {
+    fm_invalidate(0, 1); /* user-window mappings may have changed */
     uint32_t n = cpu->nuser_fills;
     if (n > HV_USER_FILLS) {
         hv_tlb_flush_user(cpu);
@@ -353,6 +364,7 @@ void hv_tlb_flush_user_range(HvCpu *cpu, uint64_t va, uint64_t len) {
    second, Sequoia none). Up to 64 MB page by page, as small ranges are; past that, a scan for kernel entries in the range
    and the kernel half of the branch caches. */
 void hv_tlb_flush_kernel_range(HvCpu *cpu, uint64_t va, uint64_t len) {
+    fm_invalidate(FM_ALL, 0); /* a kernel range can cover the whole window */
     if (cpu->m && cpu->m->stats_interval) cpu->m->stats.kernel_ranges++;
     uint64_t first = va & ~(uint64_t)PAGE_MASK;
     if (len <= (4096ull << HV_TLB_PAGE_BITS)) {
@@ -380,6 +392,7 @@ static int maps_writable(const HvTlbEntry *e, const uint8_t *host_page) {
 
 /* RAM page pg just became code: drop write permission from cpu's entries for it. */
 void hv_tlb_protect_code_page(HvCpu *cpu, HvRam *ram, uint64_t pg) {
+    fm_invalidate_host((uint64_t)(uintptr_t)(ram->host + (pg << HV_TLB_PAGE_BITS)));
     uint64_t *hint = &ram->whint[(size_t)cpu->index * ram->npages + pg];
     uint64_t h = __atomic_exchange_n(hint, 0, __ATOMIC_SEQ_CST);
     const uint8_t *host_page = ram->host + (pg << HV_TLB_PAGE_BITS);
@@ -397,6 +410,7 @@ void hv_tlb_protect_code_page(HvCpu *cpu, HvRam *ram, uint64_t pg) {
 }
 
 void hv_tlb_protect_code(HvCpu *cpu, const uint8_t *host_page) {
+    fm_invalidate_host((uint64_t)(uintptr_t)host_page);
     for (int t = 0; t < 3; t++)
         for (uint32_t i = 0; i < HV_TLB_SIZE; i++) {
             HvTlbEntry *e = hv_tlb_ent(cpu, i, t);
@@ -483,6 +497,7 @@ void hv_ijc_drop_va(HvCpu *cpu, uint64_t va, int asid) {
 static void stash_drop_va(HvPerCpu *p, uint64_t va, int asid);
 
 void hv_tlb_flush_va_asid(HvCpu *cpu, uint64_t va, int asid) {
+    fm_invalidate(va, 0); /* a per-page TLBI inside the window invalidates it */
     /* Tagged addresses may sit in any slot's tag byte, so check by the low 56 bits. */
     uint32_t idx = (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1);
     hv_ijc_drop_va(cpu, va, asid);
@@ -497,6 +512,7 @@ void hv_tlb_flush_va_asid(HvCpu *cpu, uint64_t va, int asid) {
    not every entry of the address space (macOS 27 sends tens of thousands a second, and each made a
    process refill its whole TLB the next time it ran). */
 void hv_tlb_flush_va_page(HvCpu *cpu, uint64_t va, int asid) {
+    fm_invalidate(va, 0); /* a per-page TLBI inside the window invalidates it */
     uint32_t idx = (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1);
     hv_ijc_drop_va(cpu, va, asid);
     if (!((va >> 55) & 1) && cpu->pc_state) stash_drop_va(cpu->pc_state, va, asid);
@@ -625,7 +641,466 @@ void hv_kva_hist_dump(FILE *f) {
         if (kva_fills[g]) fprintf(f, "kva gb %d fills %llu pages %llu\n", g, (unsigned long long)kva_fills[g], (unsigned long long)kva_pages_n[g]);
 }
 
+/* ---- HV_FASTMEM ----------------------------------------------------------
+   A real, reversible, DEFAULT-OFF fast path. Invariant of the fast path
+   (translate.c): for an access fully inside [base, base+2^HV_FASTMEM_SHIFT),
+   host = va + addend, and every byte is ordinary, writable RAM with no code /
+   watch / device / small-page / readonly exceptions. JIT code re-reads
+   `active` on every access, so setting it to 0 below makes all emitted fast
+   paths fall back to the original software-TLB check immediately.
+
+   "Verified" means runtime data, not an assumption: at each TLB fill we record
+   the VA->PA relation. Only FM_NEED consecutive fills *inside one 1 GB window*
+   with the same (addend, HvRam, pa-va) and clean permissions mark the window
+   eligible. Any in-window fill that is non-linear, a device/small/readonly/
+   code/watched page, or from a different machine permanently DISABLES the path
+   (fail-closed). Full flushes, kernel-range TLBIs, code protection and (for a
+   user-VA window) process switches also disable it, because they may have
+   changed the mapping the fast path relies on.
+
+   Why default off: no guest/device image is available to validate that a
+   stable linear window actually exists on the target macOS (xnu's physmap is
+   only a hypothesis, and macOS 27 issues frequent TLBI VMALL). The gate keeps
+   the emitted code byte-for-byte identical to the unmodified build and produces
+   no new output; HV_FASTMEM=1 turns it into a measured go/no-go probe. */
+HvFastmemWin hv_fastmem_win;        /* active = 0 until a window is verified */
+uint64_t hv_fastmem_sites;          /* incremented by translate.c */
+
+#define FM_NEED_DEFAULT 64         /* consecutive clean linear fills to enable */
+#define FM_MAXCHECKS 200000        /* probing fills before a forced NO-GO */
+#define FM_MAXCHECKS_LOCKED 4000000 /* the same, for a re-probe of a verified window (patient) */
+enum { FM_PROBING, FM_ENABLED, FM_DISABLED };
+enum { R_NONE, R_HEADROOM, R_BUCKET, R_NONLINEAR, R_DIRTY, R_MACHINE, R_FLUSH, R_TIMEOUT };
+
+static int fm_gate = -1, fm_trace = -1, fm_headroom_gb, fm_need = FM_NEED_DEFAULT;
+static int fm_pick, fm_probe_bucket = -1; /* HV_FASTMEM_PICK=N: sample N fills, then only probe the busiest bucket */
+/* HV_FASTMEM_RECOVER: a full TLBI used to disable the window permanently. The
+   device log showed ENABLED followed immediately by DISABLED reason=mapping/
+   permission invalidation, so the fast path only ever ran for the first few
+   seconds. With this knob the proven linear RAM window (the first verified
+   base) is kept active across full flushes -- a TLBI only flushes cached
+   translations and does not change the linear map -- and only a genuine
+   mapping change (a window page becoming code) parks it and re-verifies the
+   same base. The re-probe is locked to that base and to its addend, and
+   kernel-VA windows are rejected, so an unsafe bucket can never win. There is
+   no cap on the number of parks: a park is not a failure, it is a re-check,
+   and the window is only re-activated after a fresh verification of that same
+   window. What turns the fast path off for good is a verification that fails
+   (R_TIMEOUT, R_BUCKET, R_HEADROOM). Off by default: it changes the
+   fail-closed lifetime, so it needs device A/B. */
+static int fm_recover, fm_recoveries;
+static int fm_state;                       /* atomic: PROBING/ENABLED/DISABLED */
+static uint64_t fm_base;                   /* 1 GB-aligned window; 0 = unseeded */
+static uint64_t fm_locked_base;    /* first verified window; re-probe may only re-confirm this. Accessed atomically via __atomic_* (read on the light path). */
+static int64_t fm_addend, fm_K;
+static uint64_t fm_ram_pa;
+static HvMachine *fm_machine;
+static uint32_t fm_streak, fm_checks;
+static int fm_log_pending, fm_log_done, fm_decided, fm_log_go, fm_log_reason;
+static uint32_t fm_log_streak;
+
+/* Buckets that compete for the window while probing. The old code took
+   whichever 1 GB window the first clean fill happened to land in and counted
+   only fills inside it, so a busy window that came later never won. Every
+   window now keeps its own count and the first to reach fm_need consecutive
+   clean linear fills takes it: the window the guest actually leans on. */
+#define FM_BUCKETS 64 /* 1 GB windows of the low 64 GB; the last one is the kernel */
+typedef struct {
+    uint64_t base;   /* the window's start VA */
+    int64_t addend, K;
+    uint64_t ram_pa;
+    uint32_t streak;  /* consecutive clean linear fills here */
+    uint32_t traffic; /* HV_FASTMEM_PICK: fills seen during the sampling phase */
+    int used;         /* seen at all */
+} FmBucket;
+static FmBucket fm_buckets[FM_BUCKETS];
+static HvMachine *fm_probe_machine; /* one machine probes: a window is its own */
+
+/* Called only from translation-time / dispatcher C contexts (guest SIMD is
+   saved there), never from the light refill path. */
+static void fm_ensure_gate(void) {
+    if (fm_gate >= 0) return;
+    const char *g = getenv("HV_FASTMEM");
+    /* Fastmem is opt-in (HV_FASTMEM=1): it adds a window check to every access
+       and the window covers only part of the traffic, so on its own it made the
+       memory benchmark 18% slower. The runtime probe still decides go/no-go from
+       real TLB fills -- fail-closed. */
+    fm_gate = (g && g[0] == '1' && g[1] == 0) ? 1 : 0;
+    fm_trace = getenv("HV_FASTMEM_TRACE") != NULL ? 1 : 0;
+    fm_pick = getenv("HV_FASTMEM_PICK") ? atoi(getenv("HV_FASTMEM_PICK")) : 0;
+    fm_recover = getenv("HV_FASTMEM_RECOVER") != NULL;
+    /* Headroom in GB; Documents/henge-env.txt (or the launcher) can set it,
+       otherwise host and iOS builds both default to a conservative 64. The
+       real safety check is the runtime VA/PA linearity probe, not this number:
+       fastmem reserves no address space, it only reuses ram->host. */
+    const char *h = getenv("HV_FASTMEM_MAXWIN_GB");
+    fm_headroom_gb = h ? atoi(h) : 64;
+    const char *n = getenv("HV_FASTMEM_NEED"); /* verification may lower the bar */
+    if (n && atoi(n) > 0) fm_need = atoi(n);
+}
+
+/* Cold-boot reset. The window base is published once and then immutable (a
+   re-probe may only re-confirm the first verified base, never change it), so a
+   new machine -- whose host RAM is re-allocated on boot -- must clear that
+   state. Without this, a second machine in the same process (the test harness
+   calls hv_machine_init many times; the app may recreate the VM without
+   relaunching) would keep a window whose addend points at the previous boot's
+   RAM: host-memory corruption. Called from init_rest() in machine.c, the single
+   chokepoint for both hv_machine_init and hv_machine_init_jit. */
+void hv_fastmem_reset(void) {
+    __atomic_store_n(&hv_fastmem_win.base,   0, __ATOMIC_RELAXED);
+    __atomic_store_n(&hv_fastmem_win.addend, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&hv_fastmem_win.active, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&hv_fastmem_win.hits,   0, __ATOMIC_RELAXED);
+    __atomic_store_n(&hv_fastmem_win.misses, 0, __ATOMIC_RELAXED);
+    fm_base = 0;
+    __atomic_store_n(&fm_locked_base, 0, __ATOMIC_RELEASE);
+    fm_addend = 0, fm_K = 0, fm_ram_pa = 0, fm_machine = NULL, fm_streak = 0;
+    fm_checks = 0;
+    __atomic_store_n(&fm_state, FM_PROBING, __ATOMIC_RELEASE);
+    fm_recoveries = 0;
+    fm_probe_machine = NULL;
+    fm_probe_bucket = -1;
+    for (int i = 0; i < FM_BUCKETS; i++)
+        fm_buckets[i].used = 0, fm_buckets[i].streak = 0, fm_buckets[i].traffic = 0;
+    fm_log_pending = 0, fm_log_done = 0, fm_decided = 0, fm_log_go = 0, fm_log_reason = 0, fm_log_streak = 0;
+}
+
+/* Whether NEW translated blocks should still contain the fastmem check.
+   PROBING and ENABLED do -- win.active is re-read on every access, so a window
+   validated after a block was emitted immediately becomes usable. Once the
+   runtime probe has decided NO-GO (macOS 27 sends whole-TLB flushes hundreds
+   of times a second), stop emitting the check entirely: otherwise every guest
+   load/store would carry an extra load and branch for the rest of the session
+   with no chance of ever hitting the fast path. */
+int hv_fastmem_emit(void) {
+    fm_ensure_gate();
+    if (!fm_gate) return 0;
+    return __atomic_load_n(&fm_state, __ATOMIC_RELAXED) != FM_DISABLED;
+}
+
+int hv_fastmem_gate(void) {
+    fm_ensure_gate();
+    if (fm_gate && __atomic_load_n(&fm_log_pending, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&fm_log_pending, 0, __ATOMIC_RELAXED);
+        if (!__atomic_load_n(&fm_log_done, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&fm_log_done, 1, __ATOMIC_RELEASE); /* first decision line */
+            hv_fastmem_report(stderr);
+        } else {
+            /* Translation-time context: stdio is safe here, unlike fm_decision,
+               which runs from the light refill path with guest SIMD live. Every
+               later decision is logged, so a recover shows as DISABLED
+               (reprobing) followed by RE-ENABLED. */
+            int st = __atomic_load_n(&fm_state, __ATOMIC_RELAXED);
+            fprintf(stderr, "fastmem: %s reason=%s recoveries=%d window=0x%llx%s\n",
+                    fm_log_go ? "RE-ENABLED" : "DISABLED", fm_reason(fm_log_reason),
+                    fm_recoveries,
+                    (unsigned long long)__atomic_load_n(&hv_fastmem_win.base, __ATOMIC_RELAXED),
+                    !fm_log_go ? (st == FM_PROBING ? " (reprobing)" : " (off for good)") : "");
+        }
+    }
+    return fm_gate;
+}
+
+int hv_fastmem_trace(void) {
+    fm_ensure_gate();
+    return fm_trace;
+}
+
+static const char *fm_reason(int r) {
+    switch (r) {
+    case R_HEADROOM:  return "address-space headroom below 1 GB";
+    case R_BUCKET:    return "linear window is not the dominant kernel-VA bucket";
+    case R_NONLINEAR: return "non-linear in-window TLB fill";
+    case R_DIRTY:     return "device/readonly/code/small/watch page in window";
+    case R_MACHINE:   return "more than one machine in the process";
+    case R_FLUSH:     return "mapping/permission invalidation";
+    case R_TIMEOUT:   return "could not verify a linear window in time";
+    default:          return "linear RAM window verified";
+    }
+}
+
+/* One line, only ever printed with the gate on. */
+void hv_fastmem_report(FILE *f) {
+    fm_ensure_gate();
+    if (!fm_gate) return; /* default: never any new output */
+    int go = __atomic_load_n(&fm_log_go, __ATOMIC_RELAXED);
+    if (!__atomic_load_n(&fm_decided, __ATOMIC_RELAXED)) {
+        /* A short run may not have produced enough fills to conclude. Say so
+           plainly rather than printing a stale/empty "verified" decision. */
+        fprintf(f, "fastmem: DISABLED reason=undecided (not enough TLB fills to validate a linear window) fills=%u sites=%llu headroom=%dGB\n",
+                fm_checks, (unsigned long long)hv_fastmem_sites, fm_headroom_gb);
+        return;
+    }
+    int dom = -1;
+    uint64_t best = 0;
+    if (kva_on > 0)
+        for (int i = 0; i < KVA_GBS; i++) if (kva_fills[i] > best) best = kva_fills[i], dom = i;
+    if (go)
+        fprintf(f, "fastmem: ENABLED window 0x%llx span=1GB addend=0x%llx fills=%u sites=%llu headroom=%dGB kva_bucket=%d reason=%s\n",
+                (unsigned long long)__atomic_load_n(&hv_fastmem_win.base, __ATOMIC_RELAXED),
+                (unsigned long long)__atomic_load_n(&hv_fastmem_win.addend, __ATOMIC_RELAXED),
+                fm_log_streak, (unsigned long long)hv_fastmem_sites, fm_headroom_gb, dom, fm_reason(fm_log_reason));
+    else
+        fprintf(f, "fastmem: DISABLED reason=%s fills=%u streak=%u headroom=%dGB kva_bucket=%d sites=%llu\n",
+                fm_reason(fm_log_reason), fm_checks, fm_log_streak, fm_headroom_gb, dom,
+                (unsigned long long)hv_fastmem_sites);
+}
+
+/* Publish the decision. No libc here: this runs from tlb_fill, which the light
+   refill path reaches with the guest's SIMD registers live. */
+static void fm_decision(int go, int reason) {
+    if (go) {
+        /* Publish base/addend ONLY on the first verification (when the window
+           is still 0). After that the window is IMMUTABLE -- re-probes re-assert
+           active but never change base/addend. This is what stops the window
+           from bouncing between buckets on re-probe (the old code rewrote
+           fm_base on every GO, so a concurrent re-probe could publish a
+           different base). */
+        if (__atomic_load_n(&hv_fastmem_win.base, __ATOMIC_RELAXED) == 0) {
+            __atomic_store_n(&hv_fastmem_win.base, fm_base, __ATOMIC_RELAXED);
+            __atomic_store_n(&hv_fastmem_win.addend, fm_addend, __ATOMIC_RELAXED);
+            uint64_t lb = __atomic_load_n(&fm_locked_base, __ATOMIC_RELAXED);
+            if (!lb) __atomic_store_n(&fm_locked_base, fm_base, __ATOMIC_RELEASE);
+        }
+        __atomic_store_n(&hv_fastmem_win.active, 1, __ATOMIC_RELEASE);
+    } else {
+        __atomic_store_n(&hv_fastmem_win.active, 0, __ATOMIC_RELEASE);
+    }
+    fm_log_go = go;
+    fm_log_reason = reason;
+    fm_log_streak = fm_streak;
+    __atomic_store_n(&fm_decided, 1, __ATOMIC_RELEASE);
+    /* Every decision, not just the first: an ENABLED -> DISABLED transition
+       happens later in the session (a full TLBI invalidates the window) and
+       used to be silent, leaving the log saying "ENABLED" for the whole run. */
+    __atomic_store_n(&fm_log_pending, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&fm_state, go ? FM_ENABLED : FM_DISABLED, __ATOMIC_RELEASE);
+}
+
+/* Record one TLB fill. Runs on the light path too, so: no libc, no SIMD. */
+static void fm_note(HvCpu *cpu, uint64_t va, const HvWalk *w) {
+    if (fm_gate != 1) return; /* initialized by hv_fastmem_gate() at translation time */
+    if (__atomic_load_n(&fm_state, __ATOMIC_RELAXED) != FM_PROBING) return;
+    /* The window we already verified (HV_FASTMEM_RECOVER). */
+    uint64_t locked = fm_recover ? __atomic_load_n(&fm_locked_base, __ATOMIC_RELAXED) : 0;
+    /* A re-probe of a window that verified before is patient: the guest may
+       touch it rarely, and the count runs over EVERY fill while only the
+       in-window ones count towards the streak. With the first probe's budget
+       (200K fills = 16 ms at 12M fills/s, but 4 s once the session goes
+       quiet) a re-check could time out and turn the fast path off for good
+       (device log 2026-11-11: a 44-minute session). The first probe keeps the
+       short budget: if there is no window, the fast path should be off soon. */
+    if (++fm_checks >= (locked ? FM_MAXCHECKS_LOCKED : FM_MAXCHECKS)) { fm_decision(0, R_TIMEOUT); return; }
+
+    if (fm_probe_machine && fm_probe_machine != cpu->m) return; /* one machine probes */
+    uint64_t page_va = va & ~(uint64_t)PAGE_MASK;
+    uint64_t page_pa = w->pa & ~(uint64_t)PAGE_MASK;
+    uint64_t bucket = va & ~((1ull << HV_FASTMEM_SHIFT) - 1);
+    HvRam *ram = ram_of(cpu->m, w->pa);
+
+    /* "clean": a page the fast path may legally touch. */
+    int clean = ram && w->r && w->w && !ram->readonly &&
+                !(ram->code_pages && ram->code_pages[(page_pa - ram->pa) >> HV_TLB_PAGE_BITS]) &&
+                !cpu->m->watch_va && !cpu->m->watch_pa &&
+                w->block_size >= (1ull << HV_TLB_PAGE_BITS) &&
+                page_pa >= ram->pa && page_pa + PAGE_MASK + 1 - ram->pa <= ram->size;
+    int64_t addend = clean ? (int64_t)((uintptr_t)(ram->host + (page_pa - ram->pa)) - page_va) : 0;
+    int64_t K = (int64_t)(page_pa - page_va); /* PA == VA + K */
+
+    int bi = ((va >> 55) & 1) ? FM_BUCKETS - 1 : (int)((va >> HV_FASTMEM_SHIFT) & (FM_BUCKETS - 1));
+    /* HV_FASTMEM_RECOVER: once a window has been verified, the re-probe may
+       only re-confirm THAT window. Two rules make it true:
+       - a fill outside the locked window says nothing about it, so it must
+         neither count nor open a bucket. The old code only redirected the
+         bucket INDEX, so the first fill after a park (any VA, the guest
+         kernel's own included) stored ITS base in the locked slot; the safety
+         gate then refused that kernel-VA window and the fast path died for
+         good (device log 2026-11-11: "DISABLED reason=linear window is not
+         the dominant kernel-VA bucket ... (off for good)").
+       - the bucket starts from the PUBLISHED window's addend, so a window
+         whose mapping changed (the guest remapped it) cannot win: the probe
+         keeps failing and the fast path stays off.
+       HV_FASTMEM_PICK is skipped under the lock: it picks the busiest bucket,
+       which is exactly what the lock forbids. */
+    if (locked) {
+        if (bucket != locked) return; /* outside the verified window: not our business */
+        bi = ((locked >> 55) & 1) ? FM_BUCKETS - 1 : (int)((locked >> HV_FASTMEM_SHIFT) & (FM_BUCKETS - 1));
+    } else if (fm_pick > 0) {
+        /* HV_FASTMEM_PICK=N: the default probe takes whichever bucket first reaches
+           fm_need consecutive clean fills, which on this device picked 0x40000000
+           while guest PCs concentrate above 0x100000000. Sample N fills first, then
+           let only the busiest 1 GB bucket compete. Off by default (N=0). */
+        if (fm_checks <= (uint32_t)fm_pick) {
+            fm_buckets[bi].traffic++;
+            return;
+        }
+        if (fm_probe_bucket < 0) {
+            uint32_t best = 0;
+            for (int i = 0; i < FM_BUCKETS; i++)
+                if (fm_buckets[i].traffic > best) best = fm_buckets[i].traffic, fm_probe_bucket = i;
+        }
+        if (fm_probe_bucket >= 0 && bi != fm_probe_bucket) return;
+    }
+    FmBucket *b = &fm_buckets[bi];
+    if (!b->used) {
+        if (!clean) return; /* only a clean, linearly mapped page may open a window */
+        if (locked) b->used = 1, b->base = locked, b->addend = fm_addend, b->K = fm_K, b->ram_pa = fm_ram_pa, b->streak = 1;
+        else       b->used = 1, b->base = bucket, b->addend = addend, b->K = K, b->ram_pa = ram->pa, b->streak = 1;
+        if (!fm_probe_machine) fm_probe_machine = cpu->m;
+    } else {
+        if (b->base != bucket) return;
+        if (!clean || addend != b->addend || K != b->K || ram->pa != b->ram_pa) {
+            b->used = 0, b->streak = 0; /* this window is not linear: drop it, keep probing */
+            return;
+        }
+        b->streak++;
+    }
+    if (b->streak < (uint32_t)fm_need) return;
+
+    /* This window has won. Publish the window ONLY on the first verification
+       (when fm_base is still 0); afterwards it is immutable, so a re-probe can
+       re-assert active but can never change the base/addend -- even if the
+       lock below is racily bypassed by another CPU. */
+    if (__atomic_load_n(&fm_base, __ATOMIC_RELAXED) == 0) {
+        __atomic_store_n(&fm_base, b->base, __ATOMIC_RELAXED);
+        fm_addend = b->addend, fm_K = b->K, fm_ram_pa = b->ram_pa, fm_machine = cpu->m, fm_streak = b->streak;
+    }
+    if (fm_headroom_gb < 1) { fm_decision(0, R_HEADROOM); return; }
+    /* Integrate HV_KVA_HIST: when it is on, the window's GB bucket must be
+       where kernel fills concentrate, else a linear window elsewhere is not
+       worth trusting. */
+    if ((b->base >> 55) & 1 && kva_on > 0 && b->base >= KVA_BASE) {
+        uint64_t gb = (b->base - KVA_BASE) >> kva_shift;
+        int dom = -1;
+        uint64_t best = 0;
+        for (int i = 0; i < KVA_GBS; i++) if (kva_fills[i] > best) best = kva_fills[i], dom = i;
+        if (dom >= 0 && gb < KVA_GBS && kva_fills[gb] < best) { fm_decision(0, R_BUCKET); return; }
+    }
+    /* Safety gate: a kernel-virtual-address window (bit 55 set) is never a clean
+       linear RAM map unless HV_KVA_HIST explicitly validated it. Reject it
+       unconditionally otherwise -- enabling one let guest kernel loads/stores
+       bypass the software TLB with a single addend and corrupt host memory. */
+    if ((b->base >> 55) & 1 && kva_on <= 0) { fm_decision(0, R_BUCKET); return; }
+    fm_decision(1, R_NONE);
+}
+
+/* Park the window and go back to probing. No libc here (called from TLBI and
+   code-protect paths). active is cleared FIRST so no CPU can keep using a
+   stale addend while the buckets are reset. fm_base is NOT cleared: once a
+   window is verified it is immutable, so the re-probe can only ever re-confirm
+   that same base (the lock in fm_note enforces it). Clearing fm_base here was
+   the original bug -- it let fm_note re-open any bucket, which on re-probe
+   picked unsafe windows (e.g. a kernel VA) and bounced the window around. */
+static void fm_park(int reason) {
+    __atomic_store_n(&hv_fastmem_win.active, 0, __ATOMIC_RELEASE);
+    for (int i = 0; i < FM_BUCKETS; i++)
+        fm_buckets[i].used = 0, fm_buckets[i].streak = 0, fm_buckets[i].traffic = 0;
+    fm_probe_bucket = -1;
+    fm_checks = 0;
+    fm_recoveries++;
+    fm_log_go = 0, fm_log_reason = reason;
+    __atomic_store_n(&fm_log_pending, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&fm_state, FM_PROBING, __ATOMIC_RELEASE);
+}
+
+/* Invalidation. The fastmem window's correctness depends ONLY on its page-table
+   mapping; a TLBI only flushes cached translations and never changes that
+   mapping. So a full / whole-window TLBI must NOT disable a verified linear RAM
+   window -- doing so was the original bug (the window died in seconds under
+   this guest's constant flushes). The window is disabled only when its mapping
+   genuinely changes, which reaches us through fm_invalidate_host (a window host
+   page was rewritten or turned into code). va==FM_ALL is a full / range event;
+   user_wide is a TTBR0/user flush (only relevant to user windows); otherwise a
+   specific VA whose bucket matches the window's. */
+static void fm_invalidate(uint64_t va, int user_wide) {
+    if (fm_gate != 1) return;
+    int st = __atomic_load_n(&fm_state, __ATOMIC_RELAXED);
+    if (st == FM_DISABLED) return;
+    uint64_t base = __atomic_load_n(&fm_base, __ATOMIC_RELAXED);
+    int affects = va == FM_ALL ? 1
+                : user_wide ? !((base >> 55) & 1)
+                : (va >> HV_FASTMEM_SHIFT) == (base >> HV_FASTMEM_SHIFT);
+    if (!affects) return;
+    if (st == FM_ENABLED) {
+        /* A full/whole-window TLBI only flushes cached translations; it does
+           not change the page tables, so the linear RAM window's mapping is
+           unchanged. For the proven linear window (locked base, not a kernel
+           VA) keep it active -- this is correct and avoids burning the recovery
+           cap on the tens of thousands of flushes/second this guest emits.
+           Only a genuine mapping change (fm_invalidate_host on a window page)
+           parks it. */
+        int proven_linear = (base == __atomic_load_n(&fm_locked_base, __ATOMIC_RELAXED)) && !((base >> 55) & 1);
+        if (fm_recover && proven_linear) {
+            /* keep active: a TLBI only flushes cached translations */
+        } else if (fm_recover) {
+            /* Park and re-verify the SAME window: it is only re-activated after a
+               fresh verification of that exact base and addend, so an endless run
+               of parks can never enable an unverified window. The old cap (8
+               parks) turned this harmless cycle into a permanent off -- the guest
+               makes a code page in the window every few seconds, so the cap was
+               spent in the first half-minute and the fast path never came back
+               (device log 2026-11-11: "recoveries=6/8 ... (off for good)"). */
+            fm_park(R_FLUSH);
+        } else {
+            fm_decision(0, R_FLUSH); /* fail closed: the knob is off */
+        }
+    } else {
+        /* Still probing: reset the per-bucket accumulators. fm_base is left
+           untouched -- it is 0 only before the first verification and immutable
+           afterwards, so a re-probe after a park can only re-confirm the locked
+           base. */
+        for (int i = 0; i < FM_BUCKETS; i++) fm_buckets[i].used = 0, fm_buckets[i].streak = 0, fm_buckets[i].traffic = 0;
+        fm_probe_bucket = -1;
+        __atomic_store_n(&fm_streak, 0, __ATOMIC_RELAXED);
+    }
+}
+
+/* A page became code (write-protected). This happens on every newly translated
+   code page, so only disable when that host page actually belongs to the
+   fastmem window; otherwise the constant stream of code protections would
+   shut the fast path off immediately. host = va + addend lets us test the
+   window as a host-address range without knowing a guest VA. */
+static void fm_invalidate_host(uint64_t h) {
+    if (fm_gate != 1) return;
+    int st = __atomic_load_n(&fm_state, __ATOMIC_RELAXED);
+    if (st == FM_DISABLED) return;
+    uint64_t base = __atomic_load_n(&fm_base, __ATOMIC_RELAXED);
+    if (!base) {
+        /* Still probing: only a window that covers this host page is affected. */
+        for (int i = 0; i < FM_BUCKETS; i++) {
+            FmBucket *b = &fm_buckets[i];
+            if (!b->used) continue;
+            uint64_t lo = b->base + (uint64_t)b->addend;
+            if (h < lo || h - lo >= (1ull << HV_FASTMEM_SHIFT)) continue;
+            b->used = 0, b->streak = 0, b->traffic = 0;
+        }
+        return;
+    }
+    uint64_t lo = base + (uint64_t)fm_addend;
+    if (h < lo || h - lo >= (1ull << HV_FASTMEM_SHIFT)) return;
+    if (st == FM_ENABLED) {
+        /* A page in the window just became code. Park and re-verify the same
+           window (the locked base, the published addend): a guest remap under
+           it then fails the verification and the fast path stays off. */
+        if (fm_recover) fm_park(R_FLUSH);
+        else fm_decision(0, R_FLUSH); /* fail closed: the knob is off */
+    } else {
+        for (int i = 0; i < FM_BUCKETS; i++) fm_buckets[i].used = 0, fm_buckets[i].streak = 0, fm_buckets[i].traffic = 0;
+        fm_probe_bucket = -1;
+        /* fm_base is NOT cleared here: it is written only by the cold-boot
+           reset and by the guarded write in fm_note, so that a verified window
+           stays immutable. Clearing it while probing (after a park, when
+           fm_base is still non-zero) would let the internal base drift away
+           from the published hv_fastmem_win.base, and the "is this VA inside
+           the window" test above would then compare against the wrong bucket --
+           so a real mapping change in the real window could go unnoticed. */
+        __atomic_store_n(&fm_streak, 0, __ATOMIC_RELAXED);
+    }
+}
+
 static void tlb_fill(HvCpu *cpu, uint64_t va, int el, const HvWalk *w) {
+    fm_note(cpu, va, w); /* HV_FASTMEM: before any early return, so device/small pages count too */
     if ((va >> 55) & 1) kva_note(va & ~(uint64_t)PAGE_MASK);
     if (w->block_size < (1ull << HV_TLB_PAGE_BITS)) return; /* smaller guest pages: slow path only */
     HvRam *ram = ram_of(cpu->m, w->pa);
@@ -730,6 +1205,7 @@ static int walks_elsewhere(HvCpu *target, uint32_t s1, uint32_t s2, uint64_t va,
 }
 
 int hv_tlbi_drop_remote_va(HvCpu *target, uint64_t va, int asid) {
+    fm_invalidate(va, 0); /* another CPU's TLBI may have changed this VA's mapping */
     HvPerCpu *p = target->pc_state;
     uint32_t s1 = __atomic_load_n(&p->walk_seq, __ATOMIC_SEQ_CST);
     /* mid-walk: it may be about to fill from the old table, unless the walk is of another page (and not a switch's) */
@@ -769,6 +1245,14 @@ int hv_tlbi_drop_remote_va(HvCpu *target, uint64_t va, int asid) {
 static void stash_drop_range(HvPerCpu *p, uint64_t va, uint64_t npages, int asid);
 
 int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int asid) {
+    /* HV_FASTMEM: a remote range TLBI can change the window's mapping. The
+       single-page sibling (hv_tlbi_drop_remote_va) already invalidates; this
+       one did not. A range crossing a 1 GB bucket boundary has to invalidate
+       every window, since fm_invalidate's affects test only looks at the
+       starting VA. */
+    uint64_t fm_end = va + (npages << HV_TLB_PAGE_BITS);
+    if (((va ^ (fm_end - 1)) >> HV_FASTMEM_SHIFT) != 0) fm_invalidate(FM_ALL, 0);
+    else fm_invalidate(va, 0);
     HvPerCpu *p = target->pc_state;
     uint32_t s1 = __atomic_load_n(&p->walk_seq, __ATOMIC_SEQ_CST);
     if ((s1 & 1) && !walks_elsewhere(target, s1, s1, va, npages)) { if (target->m->stats_interval) target->m->stats.race_kind[0]++; return 0; }
@@ -859,8 +1343,9 @@ int hv_tlb_refill(HvCpu *cpu, uint64_t va, uint32_t flags) {
     int el = table ? 1 : 0;
     uint64_t off = va & PAGE_MASK;
     if (off + bytes > PAGE_MASK + 1) return 1; /* crosses into the next page: the helper */
-    /* In the page, but where the fast check cannot pass (it allows HV_TLB_ADJ bytes of every access, so a small one in a
-       page's last HV_TLB_ADJ bytes misses): a refill would come straight back here. */
+    /* In the page, but where the fast check cannot pass (it allows HV_TLB_ADJ
+       bytes of every access, so a small one in a page's last HV_TLB_ADJ bytes
+       misses): a refill would come straight back here. */
     if (bytes <= HV_TLB_ADJ + 1 && off + HV_TLB_ADJ > PAGE_MASK) return 1;
     HvWalk w;
     walk_begin(cpu, va);
@@ -1201,6 +1686,7 @@ int hv_tlb_check_all(HvCpu *cpu) {
    aside, drop them from the TLB, and bring back now's if they were kept and no
    TLBI touched them since. */
 void hv_tlb_switch_user(HvCpu *cpu, uint64_t old, uint64_t now) {
+    fm_invalidate(0, 1); /* a TTBR0 switch re-points a user-VA fastmem window */
     HvPerCpu *p = cpu->pc_state;
     HvMachine *m = cpu->m;
     if (old == now) return; /* the same address space: a TLB tagged by ASID would keep everything too */

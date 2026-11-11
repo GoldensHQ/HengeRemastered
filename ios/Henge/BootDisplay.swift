@@ -43,6 +43,11 @@ struct BootDisplay: View {
         }
         .task {
             var generation = henge_vm_generation()
+            /* HV_BOOT_FAST: the boot framebuffer is only a progress bar, so the
+               100 ms full-resolution snapshot chain is mostly redundant. It is
+               two full-frame CPU copies per snapshot; 250 ms cuts that by 60%.
+               Off by default: unchanged behaviour unless the knob is set. */
+            let bootPeriod: UInt64 = getenv("HV_BOOT_FAST") != nil ? 250_000_000 : 100_000_000
             // Keep watching the lifecycle after the GPU takes over. Removing
             // GPUScreen clears its last frame on both device and external screens.
             while !Task.isCancelled {
@@ -64,7 +69,7 @@ struct BootDisplay: View {
                     }
                     if !gpuLive { image = Self.snapshot() ?? image }
                 }
-                try? await Task.sleep(nanoseconds: gpuLive ? 250_000_000 : 100_000_000)
+                try? await Task.sleep(nanoseconds: gpuLive ? 250_000_000 : bootPeriod)
             }
         }
     }

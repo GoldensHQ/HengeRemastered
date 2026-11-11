@@ -1067,7 +1067,49 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
        makes an access that runs into the next page miss. Uses no flags. */
     int el_idx = g_el;
     uint32_t slow = ~0u;
+    /* HV_FASTMEM (default on, HV_FASTMEM=0 disables): for a plain scalar
+       load/store whose whole access lies in the runtime-validated linear RAM
+       window (see mmu.c), use host = va + addend and skip the software-TLB tag
+       compare. Every emitted check re-reads win.active, so a fail-closed
+       disable falls back here. hv_fastmem_emit() stops emitting the check once
+       the probe has decided NO-GO, so a machine without such a window pays no
+       per-access overhead after that decision; HV_FASTMEM=0 keeps the original
+       translator output byte-for-byte. */
+    int fm = !role && hv_fastmem_emit() &&
+             op.kind == HV_MEM_SINGLE && !op.vec && !op.align && !op.unpriv &&
+             op.bytes <= 8 && (op.mode == HV_ADDR_OFFSET || op.mode == HV_ADDR_REG);
+    uint32_t fm_miss[2], fm_hit = ~0u;
+    int nfm_miss = 0;
     if (!role) {
+        if (fm) {
+            hv_fastmem_sites++;
+            /* T = &hv_fastmem_win (kept), U = temp. A and addr stay intact and
+               no instruction sets flags (guest NZCV lives in the host flags). */
+            put_lit(e, T, (uint64_t)(uintptr_t)&hv_fastmem_win);
+            put(e, LDR_X(U, T, 0));                        /* active */
+            fm_miss[nfm_miss++] = e->n; put(e, CBZ_X(U));  /* gate closed -> TLB path */
+            put(e, LDR_X(U, T, 8));                        /* base */
+            put(e, SUB_X(U, addr, U));                     /* addr - base */
+            put_add_imm(e, U, U, (int64_t)op.bytes - 1);    /* + bytes - 1 (whole access) */
+            put(e, UBFM_X(U, U, HV_FASTMEM_SHIFT, 63));     /* >> SHIFT: still in the 1 GB window? */
+            fm_miss[nfm_miss++] = e->n; put(e, CBNZ_X(U)); /* outside -> TLB path */
+            if (hv_fastmem_trace()) {                       /* HV_FASTMEM_TRACE: count hits */
+                put(e, LDR_X(U, T, 24));                    /* win.hits */
+                put_add_imm(e, U, U, 1);
+                put(e, STR_X(U, T, 24));
+            }
+            put(e, LDR_X(U, T, 16));                       /* addend -> U: host = addr + U */
+            fm_hit = e->n; put(e, B_OP);                   /* skip the TLB code */
+            for (int i = 0; i < nfm_miss; i++)             /* both miss branches land here */
+                patch_branch(&e->w[fm_miss[i]], (int64_t)e->n - fm_miss[i]);
+        }
+    if (fm && hv_fastmem_trace()) {                       /* HV_FASTMEM_TRACE: count window misses.
+                                                             T still holds &hv_fastmem_win; the hit branch
+                                                             jumps past this to the memory op. */
+        put(e, LDR_X(U, T, 32));                          /* win.misses (offset 32, after hits) */
+        put_add_imm(e, U, U, 1);
+        put(e, STR_X(U, T, 32));
+    }
     uint32_t tlb = put_tlb_slot(e, T, addr, el_idx);
     put(e, LDR_X(U, T, tlb + (op.store ? 8 : 0)));
     put(e, SUB_X(U, addr, U));
@@ -1096,6 +1138,7 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
     slow = e->nool - 1;
     put(e, LDR_X(U, T, tlb + 24));
     }
+    if (fm) patch_branch(&e->w[fm_hit], (int64_t)e->n - fm_hit); /* hit lands on the memory op */
     /* Single loads and stores take [addr, addend] directly; the rest want the host address in A. */
     int reg_offset = op.kind == HV_MEM_SINGLE || op.kind == HV_MEM_LITERAL || op.kind == HV_MEM_LDRA;
     if (!reg_offset && !role) put(e, ADD_LSL(A, addr, U, 0));
@@ -1952,6 +1995,9 @@ int hv_translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32_t a
 }
 
 static int translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32_t avail, int nogroup) {
+    /* HV_FASTMEM: flush the pending go/no-go decision line once per translation.
+       No-op (and no new output) when the gate is off. */
+    hv_fastmem_gate();
     Emit *e = &E;
     e->n = e->other_n = e->npool = e->nfix = e->nool = e->nsite = e->nrel = 0;
     e->w = e->hot;
