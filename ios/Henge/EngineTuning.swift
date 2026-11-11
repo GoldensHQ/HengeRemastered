@@ -22,6 +22,12 @@ enum EngineTuning {
        updating without it. The engine reads it once, so it needs Henge to be
        quit and reopened. */
     static let pvgVblankKey = "henge.perf.pvgVblank"
+    /* Check exit_req on every exit, not only on the checked edges (a loop's
+       backward branch and the exits that synchronise). A CPU running a long
+       forward chain then misses a TLBI request for as long as the chain runs,
+       and the CPU that posted it waits: the device log 2026-11-11: 57.9% of a
+       CPU's time in "tlbi acks" waits with five apps open. */
+    static let exitChecksKey = "henge.perf.exitChecks"
 
     static let defaults: [String: String] = [
         // 60, not 120: every frame macOS draws is emulated and replayed, so 120 Hz
@@ -56,6 +62,7 @@ enum EngineTuning {
         if d.bool(forKey: bootFastKey) { env["HV_BOOT_FAST"] = "1" } else { unsetenv("HV_BOOT_FAST") }
         if d.bool(forKey: fastmemRecoverKey) { env["HV_FASTMEM_RECOVER"] = "1" } else { unsetenv("HV_FASTMEM_RECOVER") }
         if d.bool(forKey: pvgVblankKey) { env["HV_PVG_VBLANK"] = "1" } else { unsetenv("HV_PVG_VBLANK") }
+        if d.bool(forKey: exitChecksKey) { env["HV_EXIT_CHECKS"] = "1" } else { unsetenv("HV_EXIT_CHECKS") }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         // GPU command trace: on while Documents/trace-on exists (it is checked every frame, so it can be toggled live).
         env["HV_PVG_TRACE_FILE"] = docs.appendingPathComponent("trace-on").path

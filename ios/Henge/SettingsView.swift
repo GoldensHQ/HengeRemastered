@@ -22,6 +22,7 @@ struct SettingsView: View {
     @AppStorage(EngineTuning.bootFastKey) private var bootFast = false
     @AppStorage(EngineTuning.fastmemRecoverKey) private var fastmemRecover = false
     @AppStorage(EngineTuning.pvgVblankKey) private var pvgVblank = false
+    @AppStorage(EngineTuning.exitChecksKey) private var exitChecks = false
     @AppStorage(JITBootstrap.codeCacheKey) private var codeCacheMB = JITBootstrap.defaultCodeCacheMB
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
     @AppStorage(InstantResume.key) private var instantResume = false
@@ -126,6 +127,9 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Late switch flush (experimental)", isOn: $lateSwitchFlush)
                     Text("Skips a process switch's whole-TLB flush, including ones that arrive 20-200 µs late. Off does every switch flush: the engine's default since a checked skip on the phone found a kept user entry out of date. In the log, 'left out N (M of them late)' shows whether it did anything: M above zero means it did. Changes apply the next time a Mac starts.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("Check every exit (experimental)", isOn: $exitChecks)
+                    Text("Makes a CPU notice a pending TLB flush on every exit, not only where the engine checks by default (a loop's backward branch and the exits that synchronise). A CPU running a long stretch of forward code then misses a flush request for as long as that runs, and the CPU that posted it waits: in the log, 'tlbi acks ... %' is the time a CPU spends waiting for that. On checks more often, which costs some speed on its own; turn it on to see whether the wait collapses, then judge the trade-off in 'tlbi acks' against the rest. Quit and reopen Henge after switching.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Fastmem hit% trace (diagnostic)", isOn: $fastmemTrace)
                     Text("Counts linear-window hits and misses so the log's 'fastmem X K/s hit Y%' is a real number. On by default in this build for measuring; it adds a few instructions to every memory access, so turn it off before judging speed. Quit and reopen Henge after switching.")
