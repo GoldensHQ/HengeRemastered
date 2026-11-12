@@ -394,15 +394,25 @@ int main(void) {
         for (int knob = 1; knob >= 0; knob--) {
             hv_knob[HV_K_RANGEDROP] = knob ? 1024 : 0;
             hv_tlb_flush(&cpu2);
+            /* A stashed (switched-out) address space of ASID 5: one page inside the range, one past it.
+               It is put aside the way a process switch does it, so the stash is in the chain of its
+               ASID that the drop path looks in. */
+            uint64_t space5 = 5ull << 48 | 0x4000, other5 = 6ull << 48 | 0x8000;
+            hv_tlb_switch_user(&cpu2, space5, other5);
+            HvTlbStash *st = NULL;
+            for (int i = 0; i < HV_STASHES; i++)
+                if (p2->stash[i].ttbr0 == space5) st = &p2->stash[i];
+            checks++;
+            if (!st) {
+                printf("  FAIL the address space that was switched out kept no stash\n");
+                failures++;
+            }
             for (int k = 0; k < 6; k++) {
                 uint64_t va = base + ((uint64_t)ks[k] << 14);
                 HvTlbEntry *t = hv_tlb_ent(&cpu2, (va >> 14) & (HV_TLB_SIZE - 1), 0);
                 t->read_tag = va - HV_TLB_ADJ;
                 t->addend = 0;
             }
-            /* a stashed (switched-out) address space of ASID 5: one page inside the range, one past it */
-            HvTlbStash *st = &p2->stash[0];
-            st->ttbr0 = 5ull << 48 | 0x4000;
             st->n = 2;
             st->ent[0] = (HvTlbEntry){.read_tag = base + (40ull << 14) - HV_TLB_ADJ, .write_tag = HV_TLB_INVALID, .exec_tag = HV_TLB_INVALID};
             st->ent[1] = (HvTlbEntry){.read_tag = base + (200ull << 14) - HV_TLB_ADJ, .write_tag = HV_TLB_INVALID, .exec_tag = HV_TLB_INVALID};
@@ -472,6 +482,176 @@ int main(void) {
             }
         }
         hv_knob[HV_K_WALKLOG] = 1;
+    }
+
+    /* A page the guest rewrites is translated again under the same va/pa/flags
+       with a new generation. Without gen in the hash key every version lands in
+       one bucket and every lookup walks the whole chain (the device log
+       2026-11-12: one VA with 338 blocks, gen 331..336, in a single chain). */
+    {
+        const uint32_t mask = (1u << 22) - 1;
+        const uint64_t va = 0x12e539e97f0ull, pa = 0xf70d57f0ull;
+        uint32_t buckets[338], distinct = 0;
+        for (uint32_t g = 1; g <= 338; g++) {
+            buckets[g - 1] = hv_block_hash(va, pa, 0, g, mask);
+            int seen = 0;
+            for (uint32_t k = 0; k < g - 1; k++)
+                if (buckets[k] == buckets[g - 1]) seen = 1;
+            if (!seen) distinct++;
+        }
+        checks++;
+        if (distinct != 338) printf("  FAIL block hash: 338 gens used %u buckets, want 338\n", distinct), failures++;
+        checks++;
+        if (hv_block_hash(va, pa, 0, 7, mask) != buckets[6])
+            printf("  FAIL block hash is not stable for one gen\n"), failures++;
+    }
+
+    /* The TLB stash: a process switch puts the old address space's entries
+       aside and puts them back when it comes back. Two things matter here:
+       the stash must not be written past its end (a user fill list can be
+       longer than the stash holds), and a process that comes back must find
+       its own entries again -- with many address spaces in play (a browser
+       has dozens) the stash must not lose them to another process. */
+    {
+        static HvCpu scpu;
+        hv_cpu_reset_index(&scpu, &m, 2);
+        HvPerCpu *sp = scpu.pc_state;
+        /* A stash holding the most entries it can: the save loop must stop
+           there, not write one past the end. */
+        uint16_t *slot = sp->stash[0].slot;
+        HvTlbEntry *ent = sp->stash[0].ent;
+        memset(slot, 0xA5, HV_STASH_CAP * sizeof *slot);
+        memset(ent, 0x5A, HV_STASH_CAP * sizeof *ent);
+        /* A canary just past the end of both arrays. */
+        struct { uint16_t s; HvTlbEntry e; } *canary = (void *)&sp->stash[0].ent[HV_STASH_CAP];
+        canary->s = 0x1234;
+        canary->e.read_tag = 0x5678;
+        /* Fill the TLB with HV_STASH_CAP+8 user entries and switch away:
+           the stash must hold at most HV_STASH_CAP of them and leave the
+           canary alone. The entries are on distinct pages, so no two share
+           a TLB slot. */
+        scpu.nuser_fills = 0;
+        for (uint32_t i = 0; i < HV_STASH_CAP + 8; i++) {
+            uint32_t slotno = i % HV_TLB_SIZE;
+            HvTlbEntry *e = hv_tlb_ent(&scpu, slotno, 0);
+            e->read_tag = (0x100000000ull + (uint64_t)i * 0x4000ull) - HV_TLB_ADJ;
+            e->write_tag = HV_TLB_INVALID;
+            e->exec_tag = HV_TLB_INVALID;
+            e->addend = 0;
+            scpu.user_fills[scpu.nuser_fills++] = (uint16_t)hv_tlb_code(slotno, 0);
+        }
+        uint64_t old_space = 9ull << 48 | 0x4000;
+        uint64_t new_space = 10ull << 48 | 0x8000;
+        scpu.ttbr0_el1 = old_space;
+        hv_tlb_switch_user(&scpu, old_space, new_space);
+        checks += 3;
+        if (sp->stash[0].n > HV_STASH_CAP) {
+            printf("  FAIL stash holds %u entries, over its %u\n", sp->stash[0].n, HV_STASH_CAP);
+            failures++;
+        }
+        if (canary->s != 0x1234 || canary->e.read_tag != 0x5678) {
+            printf("  FAIL stash wrote past its end\n");
+            failures++;
+        }
+        /* Every entry that was in the TLB must be out of it: a stale one
+           would be the old process's page, read as the new one's. */
+        int stale = 0;
+        for (uint32_t i = 0; i < HV_STASH_CAP + 8; i++) {
+            HvTlbEntry *e = hv_tlb_ent(&scpu, i % HV_TLB_SIZE, 0);
+            if (e->read_tag != HV_TLB_INVALID) stale++;
+        }
+        if (stale) {
+            printf("  FAIL %d entries left in the TLB after the switch\n", stale);
+            failures++;
+        }
+        /* And the address space that was switched away must find its entries
+           again when it comes back. */
+        uint32_t kept = 0;
+        for (int i = 0; i < HV_STASHES; i++)
+            if (sp->stash[i].ttbr0 == old_space) kept = sp->stash[i].n;
+        checks++;
+        if (kept == 0) {
+            printf("  FAIL the switched-away address space kept nothing\n");
+            failures++;
+        }
+        scpu.ttbr0_el1 = new_space;
+        hv_tlb_switch_user(&scpu, new_space, old_space);
+        checks += 2;
+        int still = 0;
+        for (int i = 0; i < HV_STASHES; i++)
+            if (sp->stash[i].ttbr0 == old_space) still++;
+        if (still) {
+            printf("  FAIL the stash still holds the address space that was taken back\n");
+            failures++;
+        }
+        int restored = 0;
+        for (uint32_t i = 0; i < HV_STASH_CAP + 8; i++) {
+            HvTlbEntry *e = hv_tlb_ent(&scpu, i % HV_TLB_SIZE, 0);
+            if (e->read_tag != HV_TLB_INVALID) restored++;
+        }
+        if (restored != (int)kept) {
+            printf("  FAIL %d entries came back, want %u\n", restored, kept);
+            failures++;
+        }
+    }
+
+    /* Two address spaces whose ASIDs land in the same bucket (the stashes are
+       found by the ASID's low bits, so a bucket holds several of them): each
+       must be kept and found, and a TLBI by ASID must drop that one's entries
+       and not the other's. */
+    {
+        static HvCpu bcpu;
+        hv_cpu_reset_index(&bcpu, &m, 3);
+        HvPerCpu *bp = bcpu.pc_state;
+        uint64_t sp1 = 1ull << 48 | 0x4000;
+        uint64_t sp2 = (uint64_t)(1 + HV_STASH_BUCKETS) << 48 | 0x8000; /* the same bucket */
+        uint64_t other = 2ull << 48 | 0x4000;
+        uint64_t vas[2] = {0x100000000ull, 0x200000000ull};
+        uint64_t spaces[2] = {sp1, sp2};
+        for (int i = 0; i < 2; i++) {
+            bcpu.ttbr0_el1 = spaces[i];
+            uint32_t slot = (uint32_t)(vas[i] >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1);
+            HvTlbEntry *e = hv_tlb_ent(&bcpu, slot, 0);
+            e->read_tag = vas[i] - HV_TLB_ADJ;
+            e->write_tag = HV_TLB_INVALID;
+            e->exec_tag = HV_TLB_INVALID;
+            e->addend = 0;
+            bcpu.nuser_fills = 0;
+            bcpu.user_fills[bcpu.nuser_fills++] = (uint16_t)hv_tlb_code(slot, 0);
+            hv_tlb_switch_user(&bcpu, spaces[i], other);
+        }
+        checks += 2;
+        int have1 = 0, have2 = 0;
+        uint32_t gen1 = 0, gen2 = 0;
+        for (int i = 0; i < HV_STASHES; i++) {
+            if (bp->stash[i].ttbr0 == sp1) have1 = 1, gen1 = bp->stash[i].gen;
+            if (bp->stash[i].ttbr0 == sp2) have2 = 1, gen2 = bp->stash[i].gen;
+        }
+        if (!have1) {
+            printf("  FAIL the first address space's stash was not kept\n");
+            failures++;
+        }
+        if (!have2) {
+            printf("  FAIL the second address space's stash was not kept (same bucket)\n");
+            failures++;
+        }
+        /* A TLBI by ASID drops that address space's entries and not the other's. */
+        hv_tlb_stash_drop(&bcpu, (int)(sp2 >> 48));
+        checks += 2;
+        for (int i = 0; i < HV_STASHES; i++) {
+            if (bp->stash[i].ttbr0 == sp1 && bp->stash[i].gen != gen1) {
+                printf("  FAIL a TLBI by ASID dropped another address space's stash\n");
+                failures++;
+                break;
+            }
+        }
+        for (int i = 0; i < HV_STASHES; i++) {
+            if (bp->stash[i].ttbr0 == sp2 && bp->stash[i].gen == gen2) {
+                printf("  FAIL a TLBI by ASID did not drop its address space's stash\n");
+                failures++;
+                break;
+            }
+        }
     }
 
     printf("%d checks, %d failures\n", checks, failures);

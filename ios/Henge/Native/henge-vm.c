@@ -188,9 +188,11 @@ static int boot_or_resume(const char *rom, const char *disk, const char *aux, ui
     }
     HvVmConfig c = {.rom = rom, .disk = disk, .aux = aux, .ecid = ecid, .seed = seed, .ram_mb = ram_mb, .ncpus = cpus, .log = 1,
                     .jit_rx = jit->rx_addr, .jit_rw = jit->rw_addr, .jit_bytes = jit->size};
-    fprintf(stderr, "henge: booting with %d CPUs, %llu MB RAM, a %zu MB JIT region\n", cpus, (unsigned long long)ram_mb,
-            jit->size >> 20);
     if (hv_vm_create(&c, err, errlen) != 0) return failed_start();
+    /* Print the number actually running: HV_CPU_CAP may cap the requested one,
+       and an A/B of the CPU count is worthless if the log still says 6. */
+    fprintf(stderr, "henge: booting with %d CPUs, %llu MB RAM, a %zu MB JIT region\n", hv_vm_ncpus(), (unsigned long long)ram_mb,
+            jit->size >> 20);
     if (resume) {
         int restored = hv_snapshot_restore(resume, ident, err, errlen);
         /* Used once: from here the Mac runs on and its disk moves past what the file holds. */
@@ -473,6 +475,15 @@ int henge_vm_boot_display(const uint8_t **pixels, int *width, int *height, int *
     return result;
 }
 void henge_vm_free_display(const uint8_t *pixels) { free((void *)pixels); }
+
+/* The WFI spin is read on every idle entry, so it can be shortened while the
+   device throttles. The 2026-11-12 log: WFI rose 2202/s -> 4213/s once thermal
+   went Hot, making a 50 us spin cost about 21% of one CPU and adding more heat.
+   This changes only how long an idle CPU watches for work before sleeping: no
+   flush, no JIT rebuild, no change to correctness. */
+void henge_vm_set_wfi_spin(int us) {
+    __atomic_store_n(&hv_knob[HV_K_WFI_SPIN], us, __ATOMIC_RELAXED);
+}
 
 #if TARGET_OS_IPHONE
 size_t henge_available_memory(void) { return os_proc_available_memory(); }

@@ -22,7 +22,11 @@ struct SettingsView: View {
     @AppStorage(EngineTuning.bootFastKey) private var bootFast = false
     @AppStorage(EngineTuning.fastmemRecoverKey) private var fastmemRecover = false
     @AppStorage(EngineTuning.pvgVblankKey) private var pvgVblank = false
-    @AppStorage(EngineTuning.exitChecksKey) private var exitChecks = false
+    @AppStorage(EngineTuning.syncWaitKey) private var syncWait = true
+    @AppStorage(EngineTuning.cpuCapKey) private var cpuCap = 4
+    @AppStorage(EngineTuning.interactiveQoSKey) private var interactiveQoS = true
+    @AppStorage(EngineTuning.smallerBlocksKey) private var smallerBlocks = false
+    @AppStorage(EngineTuning.noStashKey) private var noStash = false
     @AppStorage(JITBootstrap.codeCacheKey) private var codeCacheMB = JITBootstrap.defaultCodeCacheMB
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
     @AppStorage(InstantResume.key) private var instantResume = false
@@ -128,8 +132,20 @@ struct SettingsView: View {
                     Toggle("Late switch flush (experimental)", isOn: $lateSwitchFlush)
                     Text("Skips a process switch's whole-TLB flush, including ones that arrive 20-200 µs late. Off does every switch flush: the engine's default since a checked skip on the phone found a kept user entry out of date. In the log, 'left out N (M of them late)' shows whether it did anything: M above zero means it did. Changes apply the next time a Mac starts.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Toggle("Check every exit (experimental)", isOn: $exitChecks)
-                    Text("Makes a CPU notice a pending TLB flush on every exit, not only where the engine checks by default (a loop's backward branch and the exits that synchronise). A CPU running a long stretch of forward code then misses a flush request for as long as that runs, and the CPU that posted it waits: in the log, 'tlbi acks ... %' is the time a CPU spends waiting for that. On checks more often, which costs some speed on its own; turn it on to see whether the wait collapses, then judge the trade-off in 'tlbi acks' against the rest. Quit and reopen Henge after switching.")
+                    Picker("Guest CPUs", selection: $cpuCap) {
+                        Text("2").tag(2)
+                        Text("3").tag(3)
+                        Text("4").tag(4)
+                        Text("6 (all)").tag(6)
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Switch by scenario. 3 gives the lowest cross-CPU latency (measured: 'tlbi acks' 15% -> 2.7%, dispatcher kicks 56% -> 11%); 4 is the everyday choice (measured: 'tlbi acks' peak 7.1%, GPU frames peak 61 fps); 6 gives more cores to a workload that really scales but feels slower in ordinary use (measured: 'tlbi acks' peak 21.6%, translation lock peak 14.6%, with most of the six CPUs idle); 2 is for a very light guest. In the log, 'booting with N CPUs', 'tlbi acks', 'entries ... kick' and 'GPU frames/10s' show the trade-off. Changes apply the next time a Mac starts, and the same picker is in the Mac's Details sheet.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("Interactive QoS for guest CPUs", isOn: $interactiveQoS)
+                    Text("Runs the guest's CPU threads at interactive priority so iOS does not park them on the efficiency cores. With four or more CPUs they can contend for the two performance cores, so compare it on its own. Changes apply the next time a Mac starts.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("Sleep while waiting for TLBI acks", isOn: $syncWait)
+                    Text("A CPU broadcasting a TLB flush waits for every other CPU to acknowledge it. On, it sleeps after a short spin, leaving the host core free for the CPU it waits on; off, it spins and yields, which can hold a core the guest needs. On by default. The log's 'tlbi acks ... %' and the new 'ack sleeps N/s' line show the effect. Changes apply the next time a Mac starts.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Fastmem hit% trace (diagnostic)", isOn: $fastmemTrace)
                     Text("Counts linear-window hits and misses so the log's 'fastmem X K/s hit Y%' is a real number. On by default in this build for measuring; it adds a few instructions to every memory access, so turn it off before judging speed. Quit and reopen Henge after switching.")
@@ -141,6 +157,12 @@ struct SettingsView: View {
                     Toggle("Prewarm hot blocks after a flush (experimental)", isOn: $warmReclaim)
                     Toggle("Lighter boot display (experimental)", isOn: $bootFast)
                     Text("Four A/B probes, all off by default. Turn on one at a time and compare 'fastmem ... hit %', 'again: va', 'chain fill' and the boot frame rate. Quit and reopen Henge after switching any of them.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("Do not keep a process's TLB (experimental)", isOn: $noStash)
+                    Text("When the guest switches address space, the old one's TLB entries are put aside so that coming back is fast. The stash holds 64 address spaces, so with a browser's dozens of processes each one finds its entries again when it comes back; with the eight it had before, it had lost them and had to walk the page tables again for every page it touched. At boot the guest spawns short-lived processes and threads (the media analysis daemon, the clock widget), and those entries are never used again: the log had 8000 switches a second carrying 182 entries each, over a million copies a second for nothing. This drops them instead, at the price of refilling the TLB when a process does come back. Off by default; quit and reopen Henge after switching.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("Smaller JIT blocks (experimental)", isOn: $smallerBlocks)
+                    Text("Drops the exact recheck of a page's last bytes. It only ever applied to UNALIGNED accesses -- macOS's accesses are almost all aligned, so this makes no measurable difference here (the log's 'code words' is unchanged with it on). Left in for experiments; the code cache size below is the lever that actually changes how often the cache fills. Quit and reopen Henge after switching.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Picker("Code cache", selection: $codeCacheMB) {
                         Text("512 MB").tag(512)

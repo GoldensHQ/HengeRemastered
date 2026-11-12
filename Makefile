@@ -1,6 +1,13 @@
 # Light build: one clang call per file, no parallel jobs needed.
 CC = clang
 CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices
+# Each object records the headers it was built against, and make reads them
+# back: a header change rebuilds what included it. The rules below also list
+# the header directories, but that only covers a header that got *newer*; a
+# header whose time went backwards (git checkout, mv of a saved copy, an
+# editor that rewrites it) would leave a stale object behind, and a struct
+# that changed size then reads as garbage.
+DEPFLAGS = -MMD -MP
 B = build
 
 CORE = $(B)/classify.o $(B)/operands.o $(B)/translate.o $(B)/dispatch.o $(B)/mmu.o $(B)/memop.o \
@@ -12,7 +19,7 @@ ENGINE = $(CORE) $(HOST)
 METAL_LIBS = -framework Foundation -framework QuartzCore -framework Metal -framework IOSurface -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers
 
 TESTS = $(B)/test_classify $(B)/test_jit_region $(B)/test_operands $(B)/test_jit $(B)/test_mem \
-        $(B)/test_mmu $(B)/test_exc $(B)/test_devices $(B)/test_shutdown
+        $(B)/test_mmu $(B)/test_exc $(B)/test_devices $(B)/test_shutdown $(B)/test_stash
 
 all: $(TESTS) $(B)/hengevm $(B)/hengevm-ref $(B)/hvsparse
 
@@ -66,16 +73,16 @@ $(B)/hengevm: host/main.c $(ENGINE) $(DEV) $(B)/pvg_mac.o $(B)/net_slirp.o $(B)/
 	    -framework AppKit -framework QuartzCore -o $@
 
 # mmu.c: no SIMD (hv_tlb_refill runs with the guest's SIMD registers live).
-$(B)/mmu.o: core/mmu.c core/*.h host/*.h | $(B)
-	$(CC) $(CFLAGS) -mgeneral-regs-only -c $< -o $@
-$(B)/%.o: core/%.c core/*.h host/*.h | $(B)
-	$(CC) $(CFLAGS) -c $< -o $@
-$(B)/%.o: host/%.c host/*.h core/*.h devices/*.h | $(B)
-	$(CC) $(CFLAGS) -c $< -o $@
+$(B)/mmu.o: core/mmu.c | $(B)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -mgeneral-regs-only -c $< -o $@
+$(B)/%.o: core/%.c | $(B)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
+$(B)/%.o: host/%.c | $(B)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 $(B)/%.o: host/%.S | $(B)
 	$(CC) -c $< -o $@
-$(B)/%.o: devices/%.c devices/*.h core/*.h host/*.h | $(B)
-	$(CC) $(CFLAGS) -c $< -o $@
+$(B)/%.o: devices/%.c | $(B)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
 $(B)/test_classify: tests/test_classify.c tests/classify_cases.s $(B)/classify.o
 	$(CC) $(CFLAGS) $^ -o $@
@@ -85,6 +92,11 @@ $(B)/test_operands: tests/test_operands.c tests/operand_cases.s $(B)/operands.o
 	$(CC) $(CFLAGS) $^ -o $@
 $(B)/test_mmu: tests/test_mmu.c $(ENGINE)
 	$(CC) $(CFLAGS) tests/test_mmu.c $(ENGINE) -o $@
+
+# The TLB stash with many address spaces (a browser's processes): the entries
+# of a process that was switched out must still be there when it comes back.
+$(B)/test_stash: tests/test_stash.c $(ENGINE)
+	$(CC) $(CFLAGS) tests/test_stash.c $(ENGINE) -o $@
 
 $(B)/test_shutdown: tests/test_shutdown.c $(ENGINE)
 	$(CC) $(CFLAGS) $^ -o $@
@@ -118,6 +130,9 @@ test: all
 $(B):
 	mkdir -p $(B)
 
+# What each object was built against (see DEPFLAGS).
+-include $(B)/*.d
+
 clean:
 	rm -rf $(B)
 
@@ -136,12 +151,12 @@ IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c hos
           $(filter-out devices/pvg_mac.m,$(wildcard devices/*.c))
 IOS_OBJ = $(patsubst %.c,$(IB)/%.o,$(IOS_SRC)) $(IB)/host/enter.o $(IB)/devices/pvg_metal.o
 
-$(IB)/core/mmu.o: core/mmu.c core/*.h host/*.h devices/*.h
+$(IB)/core/mmu.o: core/mmu.c
 	@mkdir -p $(dir $@)
-	$(IOS_CC) $(IOS_CFLAGS) -mgeneral-regs-only -c $< -o $@
-$(IB)/%.o: %.c core/*.h host/*.h devices/*.h
+	$(IOS_CC) $(IOS_CFLAGS) $(DEPFLAGS) -mgeneral-regs-only -c $< -o $@
+$(IB)/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(IOS_CC) $(IOS_CFLAGS) -c $< -o $@
+	$(IOS_CC) $(IOS_CFLAGS) $(DEPFLAGS) -c $< -o $@
 $(IB)/devices/pvg_metal.o: devices/pvg_metal.m devices/*.h core/*.h host/*.h
 	@mkdir -p $(dir $@)
 	$(IOS_CC) $(IOS_CFLAGS) -fobjc-arc -Wno-unused-parameter -Wno-deprecated-declarations -c $< -o $@
@@ -170,6 +185,9 @@ $(IB)/libhengetl.a: $(TL_IOS_OBJ) $(TL_SHIM_IOS_OBJ) $(IB)/tl/shim/hk_symbols.o
 	xcrun --sdk iphoneos libtool -static -o $@ $(TL_IOS_OBJ) $(TL_SHIM_IOS_OBJ) $(IB)/tl/shim/hk_symbols.o
 ios-lib: $(IB)/libhengevm.a $(IB)/libhengetl.a
 .PHONY: ios-lib
+
+# What each object was built against (see DEPFLAGS).
+-include $(B)/*.d $(IB)/*.d $(IB)/core/*.d $(IB)/host/*.d $(IB)/devices/*.d
 
 # The app's glue to it (ios/Henge/Native/henge-tl.c) on the Mac: import a disk image, describe what it holds, run a program.
 $(B)/test_tl_glue: tests/test_tl_glue.c ios/Henge/Native/henge-tl.c $(TL_SRC) host/jit_region.c | $(B)

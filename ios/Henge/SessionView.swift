@@ -22,6 +22,8 @@ struct SessionView: View {
     @State private var thermalState = ProcessInfo.processInfo.thermalState
     @State private var bootRAM: UInt64 = 0 /* what the Mac was started with, which a save is for */
     @AppStorage("henge.cpus") private var cpus = 4
+    @AppStorage(EngineTuning.cpuCapKey) private var cpuCap = 4
+    @AppStorage(EngineTuning.wfiSpinKey) private var wfiSpin = false
     @AppStorage("henge.matchScreenColors") private var matchScreenColors = true
     @AppStorage("henge.display.brightness") private var screenBrightness = 1.0
     @AppStorage("henge.cursor.scale") private var cursorScale = Device.isPad ? 1 : 3
@@ -489,6 +491,16 @@ struct SessionView: View {
                     LabeledContent("Network frames", value: "\(framesOut) out, \(framesIn) in")
                     LabeledContent("Up", value: "\(Int(Date().timeIntervalSince(started))) s")
                 }
+                Section("Guest CPUs") {
+                    Picker("Active CPUs", selection: $cpuCap) {
+                        Text("2 · very light").tag(2)
+                        Text("3 · lowest latency").tag(3)
+                        Text("4 · everyday (recommended)").tag(4)
+                        Text("6 · high performance").tag(6)
+                    }
+                    Text("4 is best for everyday use: fewer CPUs means far less cross-CPU TLB work and a more responsive desktop. 6 gives more cores to a workload that scales (WebGL, compiling), but ordinary use feels slower because the idle CPUs still take part in every shared TLB flush. Switch by scenario — it applies the next time this Mac starts, so shut it down and start it again to change. The log's 'booting with N CPUs', 'tlbi acks' and 'GPU frames/10s' show the difference.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("Display") {
                     Toggle("Color matching", isOn: $matchScreenColors)
                     LabeledContent("Brightness", value: "\(Int(screenBrightness * 100))%")
@@ -582,10 +594,25 @@ struct SessionView: View {
         zoomCentre = CGPoint(x: 0.5, y: 0.5)
         map = nil
         showWallpaperTip = false
+        /* Wait for a previous Mac to finish shutting down. This loop had no
+           timeout and no output, so a Mac that died in its shutdown path (the
+           HID SET_REPORT panic) left the next start waiting in silence -- the
+           2026-11-12 log: 36 s between the JIT being ready and the boot, with
+           nothing in between. Say how long we waited, and stop waiting eventually. */
+        var waitedForStop = 0.0
         while henge_vm_state() == 3 && !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 100_000_000)
+            waitedForStop += 0.1
+        }
+        if waitedForStop > 0.5 {
+            let waitedS = String(format: "%.1f", waitedForStop)
+            HengeLog.log("session", "waited \(waitedS) s for the previous Mac to stop")
         }
         guard !Task.isCancelled else { return }
+        if waitedForStop > 30 {
+            error = "The previous Mac is still shutting down. Wait a moment and start it again."
+            return
+        }
         UIApplication.shared.isIdleTimerDisabled = true
         HardwareMouse.shared.start()
         let ram = GuestMemory.prepare(mac)
@@ -652,9 +679,15 @@ struct SessionView: View {
             helperRunning = Sharing.helperRunning
             log = Array(HengeLog.recentLines(200))
             let heat = ProcessInfo.processInfo.thermalState
+            /* Keep the idle spin in step with the device: applied every 10 s, so
+               it also picks up a Settings change and a Mac started while hot. */
+            let base = wfiSpin ? 50 : 0
+            let spinUs = (heat == .serious || heat == .critical) ? min(base, 10) : base
+            henge_vm_set_wfi_spin(Int32(spinUs))
             if heat.rawValue != thermalState.rawValue {
                 thermalState = heat
                 HengeLog.log("session", "thermal state: \(Self.thermalLabel(heat))")
+                HengeLog.log("tuning", "wfi spin \(spinUs) us (thermal \(Self.thermalLabel(heat)))")
             }
             if state == 2 {
                 typing = false

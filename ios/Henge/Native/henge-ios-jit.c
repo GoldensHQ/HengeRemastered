@@ -18,6 +18,7 @@
 #include <mach/mach.h>
 #include <mach/vm_map.h>        /* vm_remap/vm_protect: mach_vm.h is absent from the iOS SDK */
 #include <os/log.h>
+#include <stdlib.h>            /* getenv */
 #include <os/proc.h>
 #include <pthread.h>
 #include <setjmp.h>
@@ -478,7 +479,18 @@ static bool g_jit_reserve_released;
 /* Give the reserved block back for the debugger's allocation, if it is the size asked for. */
 static void henge_ios_jit_release_low_hold(size_t bytes)
 {
-    if (g_jit_reserve_released || bytes > HENGE_JIT_HOLD_BYTES) return;
+    if (g_jit_reserve_released) return;
+    if (bytes > HENGE_JIT_HOLD_BYTES) {
+        /* The block is not big enough for the region, so the debugger cannot use
+           its hole either: it takes the address space's top instead, which is
+           where generated code does not run, and the region is given back. Say
+           so, because the log line is the only sign of it (the device log
+           2026-11-12: "the JIT region came back at 0x7000000000, above
+           0x7000000000"). */
+        HENGE_LOG("the JIT region asked for is %zu bytes, more than the %zu bytes reserved for it: "
+                  "it cannot be placed where generated code runs", bytes, HENGE_JIT_HOLD_BYTES);
+        return;
+    }
     vm_address_t start = ((vm_address_t)g_jit_reserve + 16383) & ~(vm_address_t)16383;
     kern_return_t kr = vm_deallocate(mach_task_self(), start, HENGE_JIT_HOLD_BYTES);
     HENGE_LOG("released the reserved block at %#lx for the JIT region: %s", (unsigned long)start, mach_error_string(kr));
@@ -533,6 +545,18 @@ static bool g_high_hold_given;
 
 static void henge_ios_hold_high(void)
 {
+    /* Only when a Mac app can actually run. These three fixed reservations
+       take 60 GB of the app's high address space, and iOS's 64 GB window is
+       the only place a large contiguous mapping fits: with them held, the
+       biggest mapping the app can make fell from 16896 MB to 1536 MB, which
+       cut the guest's RAM from 6144 MB to 1024 MB and made ram.tmp fail
+       outright (device log 2026-11-12). henge_ios_take_high_room() is called
+       only when a Mac app is opened, and Mac apps are off by default, so hold
+       only when the setting asks for it. */
+    if (!getenv("HV_TL_HIGH_ROOM")) {
+        HENGE_LOG("high hold skipped: Mac apps are off (HV_TL_HIGH_ROOM unset)");
+        return;
+    }
     for (int i = 0; i < 3; i++) {
         if (g_high_hold[i]) continue;
         vm_address_t a = (vm_address_t)g_high_parts[i].at;

@@ -211,9 +211,17 @@ int main(void) {
         }
     }
     hv_machine_add_mmio(&m, 0x20000000, 0x1000, NULL, dev_read, dev_write, "test device");
+    if (getenv("HV_JIT_WORDS")) m.stats_interval = 1;
     m.slow_mem = 0;
     failed += test_mmio(&m);
     printf("%zu programs x 4 modes + mmio, %d failures, %llu chained exits\n", count, failed,
            (unsigned long long)m.stats.chained);
+    /* HV_JIT_WORDS: what a code-generation change costs, on programs that actually
+       touch memory (the slow paths live there). */
+    if (getenv("HV_JIT_WORDS"))
+        printf("JIT words: inline %llu, out of line %llu, literals %llu\n",
+               (unsigned long long)m.stats.words_inline,
+               (unsigned long long)m.stats.words_ool,
+               (unsigned long long)m.stats.words_pool);
     return failed != 0;
 }

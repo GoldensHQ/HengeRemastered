@@ -7,6 +7,7 @@
 #include "cpu.h"
 
 struct HvRam;
+struct HvMachine;
 
 typedef enum { HV_ACC_READ = 0, HV_ACC_WRITE = 1, HV_ACC_EXEC = 2 } HvAccess;
 
@@ -40,6 +41,7 @@ void hv_tlb_flush_kernel_range(HvCpu *cpu, uint64_t va, uint64_t len);
 void hv_tlb_flush_user_range(HvCpu *cpu, uint64_t va, uint64_t len);
 void hv_tlb_switch_user(HvCpu *cpu, uint64_t old_ttbr0, uint64_t new_ttbr0); /* a process switch */
 void hv_tlb_stash_drop(HvCpu *cpu, int asid); /* asid -1: all */
+int hv_stash_live(struct HvMachine *m); /* stashes holding an address space (the working set) */
 /* Empty the indirect-branch cache for all user (0) or for kernel (1) VAs. */
 void hv_ijc_reset(HvCpu *cpu, int kernel);
 /* The indirect-branch cache slot of a tag (VA ^ salt); translated code computes the same. */

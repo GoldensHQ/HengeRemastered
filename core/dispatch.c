@@ -122,7 +122,7 @@ static uint32_t block_flags(HvCpu *cpu) {
    store, until a flush, which stops every CPU); making one takes the
    translation lock. Returns NULL if the translations must all be dropped first
    (m->flush_pending is set: the dispatcher does that, then tries again). */
-#define hash_of(va, pa, flags, mask) hv_block_hash(va, pa, flags, mask)
+#define hash_of(va, pa, flags, gen, mask) hv_block_hash(va, pa, flags, gen, mask)
 #define find hv_block_find
 /* HV_BLOCK_DUMP=file: every 64th (HV_BLOCK_DUMP_EVERY) translated block (guest and host words) for
    bench/hvdis.py, to see what the translator makes of real code. */
@@ -156,10 +156,10 @@ static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, con
     __typeof__(cpu->pc_state->jc[0]) *jc = cpu->pc_state->jc;
     HvBlock *c = jc[j].va == va ? jc[j].b : NULL;
     if (c && c->pa == pa && c->flags == flags && c->ram->page_gen[c->pg] == c->gen) return c;
-    uint32_t h = hash_of(va, pa, flags, m->hash_mask);
     HvRam *ram = hv_ram_lookup(m, pa);
     uint64_t pg = (pa - ram->pa) >> HV_TLB_PAGE_BITS;
     uint32_t gen = __atomic_load_n(&ram->page_gen[pg], __ATOMIC_ACQUIRE);
+    uint32_t h = hash_of(va, pa, flags, gen, m->hash_mask);
     HvBlock *b = find(m, h, va, pa, flags, gen);
     if (b) {
         jc[j].va = va, jc[j].b = b;
@@ -505,7 +505,7 @@ static int wait_for_interrupt(HvCpu *cpu) {
     /* A thread on another CPU often has something for this one microseconds later
        (a pipe, a Mach message: macOS is made of these), and waking a sleeping host
        thread takes far longer than that: watch for it a little first. HV_WFI_SPIN: microseconds. */
-    int spin_us = hv_knob[HV_K_WFI_SPIN];
+    int spin_us = __atomic_load_n(&hv_knob[HV_K_WFI_SPIN], __ATOMIC_RELAXED); /* iOS shortens this while throttling */
     if (spin_us) {
         static int sleep_ok = -1; /* does the host's WFE come back soon by itself? (see wfe()) */
         if (sleep_ok < 0) {
@@ -735,6 +735,15 @@ static void print_stats(HvCpu *cpu, int force) {
                 RATE(light_fail[0]), RATE(light_fail[1]), RATE(light_fail[2]), RATE(light_fail[3]), RATE(light_walks) / 1e3);
         fprintf(stderr, "  big user-range TLBIs/s: %.0f TLB only in the range, %.0f with no cached targets to drop; big kernel ranges %.0f\n",
                 RATE(tlb_range_flushes), RATE(range_spared), RATE(kernel_ranges));
+        fprintf(stderr, "  the guest's big user-range flushes: %.0f/s, %.1f%% of a CPU (each walks this CPU's user fills)\n",
+                RATE(range_flushes), RATE(range_flush_ticks) / 240000.0);
+        /* ticks are 24 MHz. Dividing the rate by 24000 gives ms/s of *all*
+           answers added together, not the us taken by one answer; the old
+           label said "us each" and was off by the number of answers. */
+        double answers = RATE(target_latency);
+        fprintf(stderr, "  the targets' answer time: %.0f/s, %.0f us each (from the posting to the answer), %.1f ms/s in all; ack sleeps %.0f/s\n",
+                answers, answers > 0 ? RATE(target_latency_ticks) / answers / 24.0 : 0.0,
+                RATE(target_latency_ticks) / 24000.0, RATE(sync_sleeps));
         fprintf(stderr, "  whole branch-cache drops/s: user half %.0f, kernel half %.0f, a process's by TLBI ASID %.0f, by a range of 64 MB+ %.0f\n",
                 RATE(ijc_reset_kind[0]), RATE(ijc_reset_kind[1]), RATE(ijc_reset_kind[2]), RATE(ijc_reset_kind[3]));
         fprintf(stderr, "  code changes/s: no cached target into the page %.0f, that VA page's targets dropped %.0f, all dropped %.0f\n",
@@ -766,10 +775,14 @@ static void print_stats(HvCpu *cpu, int force) {
                 RATE(chained_early), RATE(fast_resumes));
         fprintf(stderr, "  exit requests/s: TLBI posts %.0f, wakes %.0f (of them device work %.0f), kick all %.0f, own %.0f\n",
                 RATE(kick_src[0]), RATE(kick_src[1]), RATE(kick_src[3]), RATE(kick_src[2]), RATE(kick_src[4]));
+        fprintf(stderr, "  interrupt wake work/s: GIC pends already latched %.0f, cond signals to parked CPUs %.0f\n",
+                RATE(gic_pend_merged), RATE(wake_signals));
         fprintf(stderr, "  light refills %.0fK/s, light branch-cache fills %.0fK/s, chained to other pages %.0f/s\n", RATE(refills) / 1e3,
                 RATE(ijc_light) / 1e3, RATE(xchained));
         fprintf(stderr, "  process switches: %.0f/s saved, %.0f/s restored, %.0f/s dropped by a TLBI (%.0f entries each)\n", RATE(stash_saves), RATE(stash_hits), RATE(stash_stale),
                 s->stash_hits - last.stash_hits ? (double)(s->stash_entries - last.stash_entries) / (s->stash_hits - last.stash_hits) : 0.0);
+        fprintf(stderr, "  a switch into an address space with no stash: %.0f/s (it walks the page tables again), stashes that had to give way: %.0f/s, stashes in use: %d of %d\n",
+                RATE(stash_miss), RATE(stash_evict), hv_stash_live(m), HV_STASHES);
         fprintf(stderr, "  tlb misses K/s: el0 empty %.0f el0 conflict %.0f el1 empty %.0f el1 conflict %.0f\n",
                 RATE(tlb_miss_kind[0]) / 1e3, RATE(tlb_miss_kind[1]) / 1e3, RATE(tlb_miss_kind[2]) / 1e3, RATE(tlb_miss_kind[3]) / 1e3);
         fprintf(stderr, "  slow mem causes K/s: mmio %.0f code-page write %.0f page end %.0f tlb miss %.0f other %.0f entry-but-tag %.0f\n",

@@ -269,6 +269,21 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
     m.gen_checks = getenv("HV_JIT_POISON") != NULL;
     if (getenv("HV_SLOW_MEM")) m.slow_mem = 1; /* debugging: every load and store through the helper */
     ncpus = c->ncpus < 1 ? 1 : c->ncpus > HV_MAX_CPUS ? HV_MAX_CPUS : c->ncpus;
+    /* HV_CPU_CAP=N: cap the guest's CPUs at run time. The phone has few fast
+       cores (upstream: "the phone has two fast cores for three guest CPUs"),
+       and every shareable TLBI is broadcast to all the others and waited for,
+       so the cost of a CPU grows faster than linearly. The device log
+       2026-11-12: 6 guest CPUs, 6619 TLBI posts/s, 9541 wakes/s and 56% of
+       the dispatcher entries were kicks. Off by default (0); the iOS tuning
+       sets it. */
+    const char *cap = getenv("HV_CPU_CAP");
+    if (cap) {
+        int v = atoi(cap);
+        if (v > 0 && ncpus > v) {
+            fprintf(stderr, "henge: HV_CPU_CAP=%d, running %d of the %d requested CPUs\n", v, v, ncpus);
+            ncpus = v;
+        }
+    }
     m.big_lock_on = ncpus > 1 && getenv("HV_BIG_LOCK"); /* debugging: one CPU in guest code at a time */
     HvCfgParams cfg = {.nr_cpus = (uint32_t)ncpus, .ecid = c->ecid, .seed = c->seed, .mac_en0 = {0x02, 0x48, 0x56, 0x4d, 0x00, 0x01}};
     if (c->installer) cfg.run_installer1 = cfg.run_installer2 = 1;

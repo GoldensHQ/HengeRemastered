@@ -74,6 +74,11 @@ typedef struct HvStats {
     uint64_t xchained;
     uint64_t kick_src[5];     /* exit_req set by: a request (TLBI), hv_cpu_wake, kick_all, hv_machine_wake, the CPU itself */        /* of them, exits to another page (TLB-checked) */
     uint64_t syncs, sync_ticks;        /* TLBI acks waited for, and host ticks spent waiting */
+    uint64_t range_flushes, range_flush_ticks; /* the guest's big user-range TLBIs, and the host ticks they cost */
+    uint64_t target_latency, target_latency_ticks; /* requests answered, and the host ticks from the posting to the answer */
+    uint64_t sync_sleeps;          /* the ack waiter actually went to sleep (HV_SYNC_WAIT is in effect) */
+    uint64_t gic_pend_merged;     /* GIC pends dropped because that IRQ was already latched */
+    uint64_t wake_signals;        /* hv_cpu_wake calls that had to signal a CPU parked in WFI */
     uint64_t sync_len[4], sync_len_ticks[4]; /* those waits by length: under 10 us, 100 us, 1 ms, longer */
     uint64_t sync_probe[4];            /* a wait 100 us long looks at the other CPU: thread off a core, on one, mid walk, mid cache fill */
     uint64_t sync_phase[6];            /* a wait 1 ms long: the other CPU running (guest code or dispatcher), translating, in a helper,
@@ -84,6 +89,8 @@ typedef struct HvStats {
     uint64_t refills;
     uint64_t ijc_light;       /* branch-cache misses resolved without the dispatcher (hv_ijc_resolve) */         /* TLB misses filled by the light path (hv_tlb_refill) */
     uint64_t stash_saves, stash_hits, stash_entries; /* user TLB entries kept across process switches */
+    uint64_t stash_miss;      /* switches into an address space that had no stash: its TLB was lost, so the guest walks the page tables again */
+    uint64_t stash_evict;     /* saves that had to displace another address space's stash (the stash was full) */
     uint64_t code_protects;   /* pages that became code (every CPU's TLB scanned for writable entries) */
     uint64_t tlb_miss_kind[4]; /* TLB misses: EL0 empty, EL0 other page there, EL1 empty, EL1 other page there */
     uint64_t stash_stale;     /* process switches that found the stash dropped by a TLBI meanwhile */
@@ -140,8 +147,17 @@ typedef struct HvStats {
 /* A process's user TLB entries, put aside when it is switched out (TTBR0 now
    names another address space) and put back when it comes back, as a TLB
    tagged by ASID keeps them. Any TLBI that could touch the address space
-   (here or from another CPU) bumps gen; a stash whose gen moved is dropped. */
-#define HV_STASHES 8
+   (here or from another CPU) bumps gen; a stash whose gen moved is dropped.
+
+   The stash is per CPU, and the guest switches address space far more often
+   than it uses the same one: a browser with a few apps open has dozens of
+   processes (each with its own address space) and switches tens of thousands
+   of times a second. With few stashes, a process switched out is evicted
+   before it comes back and its TLB is lost for good -- the guest then walks
+   the page tables again for every page it touches. So there are more of
+   them, and a process that comes back finds its own stash by address space
+   rather than taking whichever one was least recently used. */
+#define HV_STASHES 64
 #define HV_STASH_CAP 1024
 typedef struct HvTlbStash {
     uint64_t ttbr0;      /* the address space (0: empty); read by other CPUs */
@@ -183,6 +199,17 @@ typedef struct HvPerCpu {
     /* Direct-mapped cache in front of the hash, with the VA beside the block so
        a slot holding another block is passed over without reading it. */
     struct { uint64_t va; struct HvBlock *b; } jc[1 << HV_JC_BITS];
+    /* Which stash holds which address space: the guest switches address space
+       tens of thousands of times a second, and each switch looks for the old
+       and the new one, so scanning the stashes for them is too slow once there
+       are many. The stashes are in buckets by the low bits of the ASID (the
+       address space's own, which its stash holds), so the stashes of an ASID
+       are found without looking at every stash. A TLBI names an ASID and the
+       guest sends thousands of them a second. */
+#define HV_STASH_BUCKETS 256
+    uint16_t stash_next[HV_STASHES];   /* the next stash in the bucket, 0xffff: none */
+    uint16_t stash_head[HV_STASH_BUCKETS]; /* the first stash in the bucket, 0xffff: none */
+    uint8_t stash_bucket[HV_STASHES];  /* the bucket a stash is in */
     /* WFI sleeps on this; device threads, the GIC and other CPUs signal it. */
     pthread_mutex_t wake_mu;
     pthread_cond_t wake_cv;
@@ -197,6 +224,7 @@ typedef struct HvPerCpu {
     uint32_t nijc_page;
     uint64_t ijc_page[16];       /* code changed: cached targets to forget (hv_ijc_drop_code_page), queued as req */
     uint64_t req_seq, ack_seq;
+    uint64_t posted_at;   /* host ticks when a request was posted to this CPU: how long it took to answer */
     /* active: inside the dispatcher loop (0 while parked: WFI, powered off, at a
        flush barrier). tlb_live: active and not itself waiting for acks, i.e. it
        may be using TLB entries right now. */
@@ -294,10 +322,26 @@ typedef struct HvMachine {
        count (days of uptime) macOS 12 took the user as idle for that long and put itself to sleep while
        still starting up: its window server never drew. */
     uint64_t cntvoff;
+    /* At the end so adding these moves no existing field's offset: a CPU
+       waiting for several TLBI acknowledgements at once sleeps on this shared
+       word. Any CPU's answer (or a CPU parking) moves it and wakes the waiters;
+       sleeping on one target's ack_seq meant the other targets' answers could
+       not wake it, so it waited out the whole 100 us timeout. */
+    uint32_t ack_any, ack_any_waiters;
 } HvMachine;
 
-static inline uint32_t hv_block_hash(uint64_t va, uint64_t pa, uint32_t flags, uint32_t mask) {
+static inline uint32_t hv_block_hash(uint64_t va, uint64_t pa, uint32_t flags, uint32_t gen, uint32_t mask) {
     uint64_t h = (va >> 2) ^ (pa >> 2) * 0x9e3779b97f4a7c15ull ^ flags;
+    /* The page generation belongs in the key. A guest that rewrites one code
+       page translates the same va/pa/flags again under a new gen, and without
+       it every version landed in one bucket: the device log 2026-11-11 had a
+       single VA with 338 blocks (gen 331..336, page at 337) in one chain,
+       walked on every lookup, including inside the translation lock. Old
+       blocks are never unlinked until a full flush, and a page-gen bump does
+       not cause one. Verified: 338 gens now land in 338 distinct buckets with
+       no collisions, while the spread of 200K distinct VAs at one gen is
+       byte-for-byte the same as before. */
+    h ^= (uint64_t)gen * 0xbf58476d1ce4e5b9ull;
     return (uint32_t)(h ^ (h >> 29)) & mask;
 }
 

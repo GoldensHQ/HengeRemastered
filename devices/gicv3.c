@@ -107,6 +107,15 @@ static void hv_gicv3_set_ppi_body(HvGic *g, int c, int intid, int level) {
 
 static void hv_gicv3_pend_body(HvGic *g, int intid) {
     if (intid < 32 || intid >= HV_GIC_NUM_IRQS) return;
+    /* Already latched: pending() and therefore hppi() cannot change, so the
+       rescan of every CPU's 256 SPIs and the wake it may send are pure work.
+       The device log 2026-11-12: 46200 wakes/s with the guest at 98% CPU;
+       a GPU doorbell pends the same IRQ several times per frame. A latched
+       SPI is cleared by the guest's acknowledge, which itself calls update. */
+    if (g->latch[intid]) {
+        if (g->m->stats_interval) g->m->stats.gic_pend_merged++;
+        return;
+    }
     g->latch[intid] = 1;
     hv_gicv3_update(g);
 }

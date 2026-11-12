@@ -117,6 +117,25 @@ static void test_gic(void) {
     m.icc_write(&m, &cpu, ICC_SGI1R, 5ull << 24 | 1);
     check("SGI to self", m.icc_read(&m, &cpu, ICC_IAR1), 5);
     m.icc_write(&m, &cpu, ICC_EOIR1, 5);
+    /* A GPU doorbell pends the same SPI several times per frame. Once the IRQ
+       is latched, pending()/hppi() cannot change, so the extra pends may be
+       collapsed -- but they must not lose the interrupt, must not create a
+       second one, and a pend after the guest acknowledges must work again. */
+    hv_gicv3_set_irq(g, 33, 0);
+    check("clean before repeated pends", m.percpu[0].irq_line, 0);
+    hv_gicv3_pend(g, 33);
+    check("first pend raises IRQ", m.percpu[0].irq_line, 1);
+    hv_gicv3_pend(g, 33);
+    hv_gicv3_pend(g, 33);
+    check("repeated pends keep the IRQ", m.percpu[0].irq_line, 1);
+    check("exactly one IAR", m.icc_read(&m, &cpu, ICC_IAR1), 33);
+    check("no second IRQ from merged pends", m.icc_read(&m, &cpu, ICC_IAR1), 1023);
+    m.icc_write(&m, &cpu, ICC_EOIR1, 33);
+    check("line clear after EOI", m.percpu[0].irq_line, 0);
+    hv_gicv3_pend(g, 33);
+    check("pend works again after acknowledge", m.percpu[0].irq_line, 1);
+    check("consume the new IRQ", m.icc_read(&m, &cpu, ICC_IAR1), 33);
+    m.icc_write(&m, &cpu, ICC_EOIR1, 33);
     check("ICENABLER1 clears", (wr32(VMAPPLE_GIC_DIST + 0x184, 6), rd32(VMAPPLE_GIC_DIST + 0x104) & 6), 0);
 }
 

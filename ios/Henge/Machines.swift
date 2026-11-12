@@ -36,12 +36,21 @@ enum GuestMemory {
     static func prepare(_ mac: VirtualMac) -> UInt64 {
         let file = mac.directory.appendingPathComponent("ram.tmp")
         setenv("HV_RAM_FILE", file.path, 1)
+        /* Time the two queries: iOS's volume capacity lookup can take a while on a
+           busy or freshly created container, and the mapping probe maps a large
+           block to see what fits. The 2026-11-12 log had 36 s of silence between
+           the JIT being ready and this line, with nothing to say where it went. */
+        let t0 = Date()
         let free = (try? mac.directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage ?? 0
+        let t1 = Date()
         let room = free > 0 ? UInt64(max(free - (2 << 30), 0)) >> 20 : UInt64.max
         let reach = henge_largest_mapping_mb()
+        let t2 = Date()
         let ram = min(UInt64(mac.ramMB), room, reach > 512 ? reach - 512 : 0) / 512 * 512
-        HengeLog.log("session", "guest RAM \(ram) MB (asked \(mac.ramMB), disk room \(room), largest mapping \(reach))")
+        let diskS = String(format: "%.1f", t1.timeIntervalSince(t0))
+        let probeS = String(format: "%.1f", t2.timeIntervalSince(t1))
+        HengeLog.log("session", "guest RAM \(ram) MB (asked \(mac.ramMB), disk room \(room), largest mapping \(reach)); disk query \(diskS) s, mapping probe \(probeS) s")
         return ram
     }
 }

@@ -27,7 +27,49 @@ enum EngineTuning {
        forward chain then misses a TLBI request for as long as the chain runs,
        and the CPU that posted it waits: the device log 2026-11-11: 57.9% of a
        CPU's time in "tlbi acks" waits with five apps open. */
-    static let exitChecksKey = "henge.perf.exitChecks"
+    static let exitChecksKey = "henge.perf.exitChecks"  /* no longer applied: see check_exits_always() */
+    /* Upstream 061b250: a CPU waiting for TLBI acknowledgements sleeps after a
+       short spin instead of spinning and yielding, "so a host core is free for
+       the CPU it waits on: the phone has two fast cores for three guest CPUs".
+       It was env-only and off, so no device build ever used it; the device log
+       showed 11-21% of a CPU in "tlbi acks" waits with five apps open. */
+    static let syncWaitKey = "henge.perf.syncWait"
+    /* The guest's CPUs are what the user waits on, but iOS readily parks
+       default-QoS threads on the efficiency cores, and every shareable TLBI
+       has to reach (and be acknowledged by) every other CPU. Capping at 3 and
+       running at interactive QoS is what the Mac runner already does by
+       default ("3 boots as fast as 4 on a 2+4-core Mac"). One switch, so a
+       full 6-CPU / default-QoS run is one tap away for A/B. */
+    static let guestSchedulingKey = "henge.perf.guestScheduling"  /* no longer read: kept for old installs */
+    /* 3 is the only count with device evidence: TLBI waits collapsed (acks
+       15% -> 2.7%, kicks 56% -> 11%, >1 ms waits 21/s -> 1/s) and WindowServer
+       felt quicker, while the GPU frame rate did not regress (h19 6 CPUs:
+       209 frames/10s; h21 3 CPUs: 224). The Mac runner's own default is 3
+       ("3 boots as fast as 4 on a 2+4-core Mac"). The picker keeps 2/4/6
+       available for loads that really do need the cores. */
+    static let cpuCapKey = "henge.perf.cpuCap"
+    static let interactiveQoSKey = "henge.perf.interactiveQoS"
+    /* The exact recheck of a page's last bytes costs 6 words in the slow path
+       of an UNALIGNED access only (translate.c: the aligned ones never took
+       that path). macOS's accesses are almost all aligned, so switching this
+       on changes nothing measurable -- the 2026-11-12 device log showed the
+       same "code words" with it on and off. The lever that does work is the
+       code cache size, which decides how often the region fills and flushes
+       (a flush drops every translation and they all have to be made again). */
+    static let smallerBlocksKey = "henge.perf.smallerBlocks"
+    /* When the guest switches address space, the old one's TLB entries are put
+       aside so that coming back is fast. The stash holds 64 address spaces (a
+       browser with a few apps open has dozens of processes, each with its own),
+       so a process that is switched out finds its entries again when it comes
+       back; with the eight it had, it had lost them to another process and had
+       to walk the page tables again for every page it touched. At boot the
+       guest spawns short-lived processes and threads (the media analysis
+       daemon, the clock widget) whose entries are never used again: the device
+       log had 8000 switches a second carrying 182 entries each, over a million
+       copies a second for nothing. This drops them instead, at the price of
+       refilling the TLB when a process does come back. Off by default; quit
+       and reopen Henge after switching. */
+    static let noStashKey = "henge.perf.noStash"
 
     static let defaults: [String: String] = [
         // 60, not 120: every frame macOS draws is emulated and replayed, so 120 Hz
@@ -36,6 +78,11 @@ enum EngineTuning {
         "HV_WFI_SPIN": "0",    // microseconds an idle CPU watches for work before sleeping
         "HV_FLUSH": "2",       // disk flush: F_BARRIERFSYNC, ordered but without a full fsync
         "HV_STATS": "10",      // seconds between engine stats lines in the log; 0 = off
+        // Explicit so the log says what the JIT is doing. check_exits_always()
+        // only turns the per-exit check on for a value above 1; a leftover
+        // HV_EXIT_CHECKS=1 in henge-env.txt therefore stays off.
+        "HV_EXIT_CHECKS": "0",
+        "HV_SYNC_WAIT": "1",   // sleep while waiting for TLBI acks, leaving the host core to the CPU being waited on
         // No HV_SWITCH_FLUSH here: upstream turned it off by default (d0dcfd0) after a
         // checked skip on the phone found a kept user entry out of date. Setting it
         // here would re-enable a known guest-memory correctness problem. The
@@ -62,7 +109,29 @@ enum EngineTuning {
         if d.bool(forKey: bootFastKey) { env["HV_BOOT_FAST"] = "1" } else { unsetenv("HV_BOOT_FAST") }
         if d.bool(forKey: fastmemRecoverKey) { env["HV_FASTMEM_RECOVER"] = "1" } else { unsetenv("HV_FASTMEM_RECOVER") }
         if d.bool(forKey: pvgVblankKey) { env["HV_PVG_VBLANK"] = "1" } else { unsetenv("HV_PVG_VBLANK") }
-        if d.bool(forKey: exitChecksKey) { env["HV_EXIT_CHECKS"] = "1" } else { unsetenv("HV_EXIT_CHECKS") }
+        /* No HV_EXIT_CHECKS here: the A/B (2026-11-11) found no gain and it
+           makes every JIT exit emit two extra instructions. To force it for
+           debugging, put HV_EXIT_CHECKS=2 in Documents/henge-env.txt. */
+        unsetenv("HV_EXIT_CHECKS")
+        /* Off has to be set explicitly: the engine's own default is now 1, so
+           merely unsetting the variable would leave this on. */
+        if d.object(forKey: syncWaitKey) as? Bool == false { env["HV_SYNC_WAIT"] = "0" }
+        /* The translation layer's 60 GB of fixed high-address reservations are
+           only needed when a Mac app actually runs (henge_ios_take_high_room).
+           Held from launch they fragment the address space and starve guest
+           RAM -- the 2026-11-12 log: largest mapping 16896 -> 1536 MB, the Mac
+           could not start. Turning this on needs Henge quit and reopened, since
+           the JIT prewarm that takes them happens once at launch. */
+        if d.bool(forKey: MacAppsFeature.key) { env["HV_TL_HIGH_ROOM"] = "1" } else { unsetenv("HV_TL_HIGH_ROOM") }
+        /* 6 means uncapped (the machine's own setting), so pass 0. QoS is a
+           separate switch: four interactive threads can fight over the two
+           performance cores, so it needs to be A/B'd on its own. */
+        let cap = d.object(forKey: cpuCapKey) as? Int ?? 4
+        env["HV_CPU_CAP"] = cap >= 6 ? "0" : String(max(1, min(6, cap)))
+        env["HV_QOS"] = (d.object(forKey: interactiveQoSKey) as? Bool ?? true) ? "ui" : "init"
+        /* HV_RECHECK=1 is the engine's default (the exact recheck); 0 drops it. */
+        if d.bool(forKey: smallerBlocksKey) { env["HV_RECHECK"] = "0" } else { unsetenv("HV_RECHECK") }
+        if d.bool(forKey: noStashKey) { env["HV_NO_STASH"] = "1" } else { unsetenv("HV_NO_STASH") }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         // GPU command trace: on while Documents/trace-on exists (it is checked every frame, so it can be toggled live).
         env["HV_PVG_TRACE_FILE"] = docs.appendingPathComponent("trace-on").path

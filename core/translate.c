@@ -354,8 +354,15 @@ static void put_exit(Emit *e, uint64_t target) {
    that way, so any loop of chained blocks still has a checked edge, and a CPU
    asked to leave reaches one soon. */
 static int check_exits_always(void) {
-    static int v = -1; /* HV_EXIT_CHECKS: check on every exit (debugging) */
-    if (v < 0) v = getenv("HV_EXIT_CHECKS") != NULL;
+    /* Every exit then emits `ldr w15, [x28, #exit_req]; cbnz w15, slow` (two
+       words) even for plain forward branches, which the default path leaves
+       unchecked because any loop still has a checked backward edge. The
+       2026-11-11 device A/B (HV_EXIT_CHECKS=1) showed no improvement in
+       "tlbi acks" but kept the cost. It is a debugging aid, not a tuning:
+       an env var merely being present must not turn it on. Set =2 to force
+       it (e.g. Documents/henge-env.txt). */
+    static int v = -1;
+    if (v < 0) { const char *s = getenv("HV_EXIT_CHECKS"); v = s && atoi(s) > 1; }
     return v;
 }
 
@@ -2129,7 +2136,7 @@ int hv_translate_place(HvMachine *m, HvBlock *b) {
         if (t == b->va) code = dst;
         else {
             uint64_t pa = (b->pa & ~((1ull << HV_TLB_PAGE_BITS) - 1)) | (t & ((1ull << HV_TLB_PAGE_BITS) - 1));
-            HvBlock *tb = hv_block_find(m, hv_block_hash(t, pa, b->flags, m->hash_mask), t, pa, b->flags, b->gen);
+            HvBlock *tb = hv_block_find(m, hv_block_hash(t, pa, b->flags, b->gen, m->hash_mask), t, pa, b->flags, b->gen);
             /* Only to this CPU's own blocks: one another CPU just wrote must be
                entered through an isb first (the dispatcher, a light lookup). */
             if (tb && tb->maker == b->maker) code = tb->code;

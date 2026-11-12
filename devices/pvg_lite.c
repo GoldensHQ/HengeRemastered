@@ -725,7 +725,13 @@ static void vblank(HvPvgLite *p) {
     if (!d || !(__atomic_load_n((uint32_t *)(d + 0x104), __ATOMIC_ACQUIRE) & 8)) return;
     uint64_t now = mach_absolute_time();
     if (now < next) return;
-    next = now + period;
+    /* Keep the phase. next = now + period made the real period (the poll's
+       lateness + period), so a poll that arrived a little late pushed every
+       refresh back and the guest's display link ran below the panel rate.
+       Realign if we fell more than a period behind (a suspended Mac, a long
+       pause) instead of firing a burst of catch-up events. */
+    next += period;
+    if (next + period < now) next = now + period;
     __atomic_fetch_or((uint32_t *)(d + 0x100), 8, __ATOMIC_RELEASE);
     p->vblanks++;
     hv_gicv3_pend(p->gic, p->gfx_irq);

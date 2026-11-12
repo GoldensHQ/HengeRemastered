@@ -37,6 +37,9 @@ int main(void) {
     uint64_t sp = (uint64_t)(uintptr_t)stack + 32768;
 
     m.trace = getenv("HV_TRACE") != NULL;
+    /* The word counters are gated on stats_interval; turn them on only for
+       the HV_JIT_WORDS diagnostic so a normal run keeps its quiet output. */
+    if (getenv("HV_JIT_WORDS")) m.stats_interval = 1;
     int failed = 0;
     size_t count = sizeof programs / sizeof programs[0];
     for (size_t i = 0; i < count; i++) {
@@ -91,5 +94,12 @@ int main(void) {
         printf("with a 1 KB JIT region: %llu flushes\n", (unsigned long long)small.stats.block_flushes);
     }
     printf("%zu programs x 2 seeds, %d failures, %d blocks translated\n", count, failed, m.nblocks);
+    /* HV_JIT_WORDS: measure what a code-generation change actually emits.
+       Compare e.g. HV_EXIT_CHECKS=2 (a check at every exit) with the default. */
+    if (getenv("HV_JIT_WORDS"))
+        printf("JIT words: inline %llu, out of line %llu, literals %llu\n",
+               (unsigned long long)m.stats.words_inline,
+               (unsigned long long)m.stats.words_ool,
+               (unsigned long long)m.stats.words_pool);
     return failed != 0;
 }

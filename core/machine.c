@@ -31,6 +31,13 @@ static void knobs_init(void) {
        since 2026-11-09: a checked skip on the phone found a kept user entry out of date (a stack page, no mapping),
        the stale state that flush exists to retire (xnu reusing a hardware ASID, which can leave every process's kept
        entries stale, not just the incoming one's). It was worth ~3% on a process-spawn loop; not worth guest memory. */
+    /* HV_SYNC_WAIT (061b250): a CPU waiting for TLBI acks sleeps after a short
+       spin instead of spinning and yielding, "so a host core is free for the CPU
+       it waits on: the phone has two fast cores for three guest CPUs, the display
+       and the app". It shipped off by default and no device build could reach it;
+       with five apps open the device log had 11-21% of a CPU in "tlbi acks" waits
+       and the target reported "running" after 1 ms. Off is still one switch away. */
+    if (!getenv("HV_SYNC_WAIT")) hv_knob[HV_K_SYNCWAIT] = 1;
     if (!getenv("HV_IJC_PAGES")) hv_knob[HV_K_IJCPAGES] = 1;
     if (!getenv("HV_DNS_PROXY")) hv_knob[HV_K_DNSPROXY] = 1;
 }
@@ -143,6 +150,9 @@ static int init_rest(HvMachine *m) {
             p->stash[k].ent = calloc(HV_STASH_CAP, sizeof *p->stash[k].ent);
             if (!p->stash[k].slot || !p->stash[k].ent) return -1;
         }
+        /* The stash buckets: no stash is in one yet. */
+        for (uint32_t a = 0; a < HV_STASH_BUCKETS; a++) p->stash_head[a] = 0xffff;
+        for (int k = 0; k < HV_STASHES; k++) p->stash_next[k] = 0xffff;
     }
     return 0;
 }
@@ -165,6 +175,8 @@ void hv_dev_unlock(HvMachine *m) {
 
 static uint64_t post_locked_done(HvCpu *target, HvPerCpu *p) {
     uint64_t seq = __atomic_add_fetch(&p->req_seq, 1, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&p->posted_at, __ATOMIC_RELAXED))
+        __atomic_store_n(&p->posted_at, mach_absolute_time(), __ATOMIC_RELAXED); /* the oldest posting */
     pthread_mutex_unlock(&p->req_mu);
     __atomic_store_n(&target->exit_req, 1, __ATOMIC_SEQ_CST);
     __asm__ volatile("sev" ::: "memory"); /* a WFE waiting in place (wfe() in dispatch.c) sees it now */
@@ -217,8 +229,24 @@ static void ack_wake(HvPerCpu *p) {
         __ulock_wake(HV_UL_COMPARE_AND_WAIT | HV_ULF_WAKE_ALL | HV_ULF_NO_ERRNO, &p->ack_seq, 0);
 }
 
+/* Wake everyone waiting for *any* CPU's answer. hv_cpu_sync_all watches several
+   targets at once, so it cannot sleep on one target's ack_seq: an answer from
+   another target would not wake it, and it slept the whole 100 us timeout. */
+static void ack_any_wake(HvMachine *m) {
+    if (!m) return;
+    /* Always move the word: a CPU parking is as much a reason for a waiter to
+       re-scan as an answer is, and the waiter reads it only after registering,
+       so the window in which a changed value can make compare-and-wait return
+       immediately is one short re-scan. The wake syscall, which is the cost,
+       is paid only when somebody is actually asleep. */
+    __atomic_add_fetch(&m->ack_any, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&m->ack_any_waiters, __ATOMIC_SEQ_CST))
+        __ulock_wake(HV_UL_COMPARE_AND_WAIT | HV_ULF_WAKE_ALL | HV_ULF_NO_ERRNO, &m->ack_any, 0);
+}
+
 void hv_cpu_ack_wake(HvCpu *cpu) {
     if (cpu->pc_state) ack_wake(cpu->pc_state);
+    ack_any_wake(cpu->m); /* the shared waiters watch ack_any, not this CPU's ack_seq */
 }
 
 void hv_cpu_process_requests(HvCpu *cpu) {
@@ -248,8 +276,19 @@ void hv_cpu_process_requests(HvCpu *cpu) {
     } else {
         for (uint32_t i = 0; i < npages; i++) hv_ijc_drop_code_page(cpu, pages[i]);
     }
+    uint64_t posted = __atomic_exchange_n(&p->posted_at, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&p->ack_seq, seq, __ATOMIC_RELEASE);
     ack_wake(p);
+    ack_any_wake(cpu->m);
+    /* How long the answer took: from the posting to here. The CPU that posted
+       waits this long, and it is what the log's "tlbi acks" time is mostly
+       made of (the device log 2026-11-11: 11-21% of a CPU even with the waits
+       overlapped). Whether the target is slow to notice or slow to answer is
+       what this says. */
+    if (posted && cpu->m && cpu->m->stats_interval) {
+        cpu->m->stats.target_latency++;
+        cpu->m->stats.target_latency_ticks += mach_absolute_time() - posted;
+    }
 }
 
 /* Wait for every CPU's acknowledgement at once. The waits overlap, so the total
@@ -265,6 +304,7 @@ void hv_cpu_sync_all(HvCpu *self, HvCpu **targets, uint64_t *seqs, int n) {
     if (s) {
         __atomic_store_n(&s->tlb_live, 0, __ATOMIC_SEQ_CST); /* others need not wait for this one meanwhile */
         ack_wake(s);
+        ack_any_wake(mm); /* others no longer have to wait for this CPU at all */
         __atomic_store_n(&s->phase, HV_PHASE_SYNC, __ATOMIC_RELAXED);
     }
     int sleep = hv_knob[HV_K_SYNCWAIT], probed = !t0, probed_long = !t0;
@@ -299,13 +339,29 @@ void hv_cpu_sync_all(HvCpu *self, HvCpu **targets, uint64_t *seqs, int n) {
             if (mm) mm->stats.sync_phase[on ? __atomic_load_n(&t->phase, __ATOMIC_RELAXED) % 5 : 5]++;
         }
         if (self) hv_cpu_process_requests(self);
-        if (sleep && spins >= 64) {
-            uint64_t ack = __atomic_load_n(&t->ack_seq, __ATOMIC_SEQ_CST);
-            __atomic_add_fetch(&t->ack_waiters, 1, __ATOMIC_SEQ_CST);
-            /* Asleep until ack_seq's low word moves or 100 us pass (a missed wake costs no more than that). */
-            if (__atomic_load_n(&t->ack_seq, __ATOMIC_SEQ_CST) == ack && __atomic_load_n(&t->tlb_live, __ATOMIC_SEQ_CST))
-                __ulock_wait(HV_UL_COMPARE_AND_WAIT | HV_ULF_NO_ERRNO, &t->ack_seq, (uint32_t)ack, 100);
-            __atomic_sub_fetch(&t->ack_waiters, 1, __ATOMIC_SEQ_CST);
+        if (sleep && spins >= 64 && mm) {
+            /* Sleep on the machine-wide word: an answer from ANY of the targets
+               (or a target parking) has to end this wait, not just the first
+               pending one's. Register first, then look again: an answer that
+               arrived before the registration did not move ack_any and is found
+               by this re-scan, while one arriving after it moves the word and
+               makes compare-and-wait return without sleeping. */
+            __atomic_add_fetch(&mm->ack_any_waiters, 1, __ATOMIC_SEQ_CST);
+            uint32_t any = __atomic_load_n(&mm->ack_any, __ATOMIC_SEQ_CST);
+            int still = 0;
+            for (int i = 0; i < n; i++) {
+                if (!seqs[i]) continue;
+                HvPerCpu *u = targets[i]->pc_state;
+                if (__atomic_load_n(&u->ack_seq, __ATOMIC_ACQUIRE) >= seqs[i] ||
+                    !__atomic_load_n(&u->tlb_live, __ATOMIC_SEQ_CST)) { seqs[i] = 0; continue; }
+                still = 1;
+            }
+            if (still && __atomic_load_n(&mm->ack_any, __ATOMIC_SEQ_CST) == any) {
+                if (mm->stats_interval) mm->stats.sync_sleeps++;
+                __ulock_wait(HV_UL_COMPARE_AND_WAIT | HV_ULF_NO_ERRNO, &mm->ack_any, any, 100);
+            }
+            __atomic_sub_fetch(&mm->ack_any_waiters, 1, __ATOMIC_SEQ_CST);
+            if (!still) break; /* they all answered while we were registering */
         } else if (spins > 200) {
             sched_yield();
         }
@@ -370,7 +426,15 @@ void hv_cpu_wake(HvCpu *cpu) {
     HvPerCpu *p = cpu->pc_state;
     pthread_mutex_lock(&p->wake_mu);
     p->wake_pending = 1;
-    pthread_cond_signal(&p->wake_cv);
+    /* Only a parked CPU can be inside cond_wait. wake_pending is set under the
+       very mutex the WFI path checks before waiting, so a CPU about to park
+       cannot miss this wake even without a signal: it sees the flag and does
+       not enter the wait. Signalling a condvar with no waiter is a kernel call
+       (h21: 46200 wakes/s, guest CPUs 98% busy, so nearly all of them). */
+    if (!__atomic_load_n(&p->active, __ATOMIC_SEQ_CST)) {
+        if (cpu->m->stats_interval) cpu->m->stats.wake_signals++;
+        pthread_cond_signal(&p->wake_cv);
+    }
     pthread_mutex_unlock(&p->wake_mu);
 }
 

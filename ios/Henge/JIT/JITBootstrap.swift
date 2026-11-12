@@ -65,13 +65,24 @@ enum JITBootstrap {
     /// where 1 GB and its records left a 2 GB Mac too little room in Setup, #70). A bigger cache fills and empties less
     /// often (macOS 27 filled 1 GB about once a minute) and costs more memory (its blocks' records come to about 0.75 of
     /// its size). Fixed for the launch: the region is claimed once.
+    ///
+    /// 2 GB is not offered: the room reserved for the region is 1.5 GB (HENGE_JIT_HOLD_BYTES), so a 2 GB region
+    /// cannot be placed where generated code runs (the device log 2026-11-12: "the JIT region came back at
+    /// 0x7000000000, above 0x7000000000"), and its records would need more memory than the device has free.
     static let defaultCodeCacheMB: Int = Entitlements.memoryLimitAtLaunch >= 5_500 << 20 ? 1536
         : Entitlements.memoryLimitAtLaunch >= 3_500 << 20 ? 1024 : 512
     static let jitBytes: Int = {
-        switch (UserDefaults.standard.object(forKey: codeCacheKey) as? Int) ?? defaultCodeCacheMB {
+        let chosen = UserDefaults.standard.object(forKey: codeCacheKey) as? Int ?? defaultCodeCacheMB
+        switch chosen {
         case 1536: return 1536 << 20
         case 512: return 512 << 20
-        default: return 1024 << 20
+        case 1024: return 1024 << 20
+        default:
+            // A size that is not offered: 2 GB cannot be placed where generated code runs (the
+            // room reserved for it is 1.5 GB). Fall back, and take the stored value with it, so
+            // the picker shows the size in use rather than nothing.
+            UserDefaults.standard.set(defaultCodeCacheMB, forKey: codeCacheKey)
+            return defaultCodeCacheMB << 20
         }
     }()
 

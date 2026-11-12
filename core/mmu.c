@@ -1,5 +1,6 @@
 #include "mmu.h"
 
+#include <mach/mach_time.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -342,8 +343,15 @@ void hv_tlb_flush_user(HvCpu *cpu) {
 void hv_tlb_flush_user_range(HvCpu *cpu, uint64_t va, uint64_t len) {
     fm_invalidate(0, 1); /* user-window mappings may have changed */
     uint32_t n = cpu->nuser_fills;
+    /* How long the guest's big user-range TLBIs cost: each one walks this CPU's
+       user fills (up to HV_USER_FILLS slots, scattered over the TLB), and the
+       guest issues thousands of them a second (the device log 2026-11-11: 4878
+       a second). That is CPU time, and it is why the CPU that posted a TLBI
+       waits so long for the others' acknowledgements. */
+    uint64_t t0 = (cpu->m && cpu->m->stats_interval) ? mach_absolute_time() : 0;
     if (n > HV_USER_FILLS) {
         hv_tlb_flush_user(cpu);
+        if (t0 && cpu->m) { cpu->m->stats.range_flushes++; cpu->m->stats.range_flush_ticks += mach_absolute_time() - t0; }
         return;
     }
     if (cpu->m) if (cpu->m->stats_interval) cpu->m->stats.tlb_range_flushes++;
@@ -357,6 +365,7 @@ void hv_tlb_flush_user_range(HvCpu *cpu, uint64_t va, uint64_t len) {
         uint64_t pg = tag & 0x00ffffffffffffffull;
         if (pg < lo + len && pg + PAGE_MASK + 1 > lo) memset(e, 0x80, sizeof *e);
     }
+    if (t0 && cpu->m) { cpu->m->stats.range_flushes++; cpu->m->stats.range_flush_ticks += mach_absolute_time() - t0; }
 }
 
 /* A big range of kernel VAs. A full flush here also dropped every process's entries and both halves of the branch
@@ -1560,7 +1569,7 @@ static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
     uint32_t j = (uint32_t)((va >> 2) ^ (va >> 18) ^ ((uint64_t)flags << 13)) & ((1u << HV_JC_BITS) - 1);
     HvBlock *b = pcs->jc[j].va == va ? pcs->jc[j].b : NULL;
     if (!(b && b->pa == pa && b->flags == flags && b->gen == gen)) {
-        b = hv_block_find(m, hv_block_hash(va, pa, flags, m->hash_mask), va, pa, flags, gen);
+        b = hv_block_find(m, hv_block_hash(va, pa, flags, gen, m->hash_mask), va, pa, flags, gen);
         if (!b) FAIL(3);
 #undef FAIL
         pcs->jc[j].va = va, pcs->jc[j].b = b;
@@ -1585,14 +1594,83 @@ static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
 
 /* ---- user TLB entries kept across process switches (HvTlbStash) ---- */
 
+/* The stashes holding an address space, by ASID: the guest switches address
+   space tens of thousands of times a second and a TLBI names an ASID, so the
+   stashes of an ASID are found through their bucket and not by looking at
+   every stash. The stashes are in buckets by the low bits of the ASID (each
+   stash holds the address space's own TTBR0, so it knows its ASID). An ASID
+   can name several address spaces (xnu gives one hardware ASID to more than
+   one), so a bucket can hold several of them. */
+#define STASH_BUCKET(asid) ((uint32_t)(asid) & (HV_STASH_BUCKETS - 1))
+#define STASH_ASID(s) ((uint32_t)((s)->ttbr0 >> 48))
+
+/* How many stashes to use: all of them by default. HV_STASHES=N uses fewer, for
+   an A/B on the device: the stash has to hold the address spaces of the
+   processes the guest runs (a browser has dozens), but each one costs memory
+   (a stash holds up to HV_STASH_CAP entries). */
+static int stash_count(void) {
+    static int n = -1;
+    if (n < 0) {
+        n = HV_STASHES;
+        const char *s = getenv("HV_STASHES");
+        if (s) {
+            int v = atoi(s);
+            if (v > 0 && v < HV_STASHES) n = v;
+        }
+    }
+    return n;
+}
+
+static void stash_unlink(HvPerCpu *p, int i) {
+    uint32_t b = p->stash_bucket[i];
+    uint16_t prev = 0xffff;
+    for (uint16_t j = p->stash_head[b], bn = 0; j != 0xffff && bn < HV_STASHES; prev = j, j = p->stash_next[j], bn++)
+        if (j == (uint16_t)i) {
+            if (prev == 0xffff) p->stash_head[b] = p->stash_next[j];
+            else p->stash_next[prev] = p->stash_next[j];
+            break;
+        }
+    p->stash_next[i] = 0xffff;
+}
+
+static void stash_link(HvPerCpu *p, int i, uint16_t asid) {
+    stash_unlink(p, i); /* it is in one bucket at a time */
+    uint32_t b = STASH_BUCKET(asid);
+    p->stash_bucket[i] = (uint8_t)b;
+    p->stash_next[i] = p->stash_head[b];
+    p->stash_head[b] = (uint16_t)i;
+}
+
 /* Forget the stashed entries of address space asid (-1: all). Other CPUs call
    this on the target's stashes too, between reading and rechecking its
    walk_seq: saves and restores run inside walk_begin/walk_end, so a TLBI that
    races one of them falls back to waiting for the target. */
 static void stash_drop(HvPerCpu *p, int asid) {
-    for (int i = 0; i < HV_STASHES; i++) {
+    if (asid >= 0) {
+        for (uint16_t i = p->stash_head[STASH_BUCKET(asid)], bn = 0; i != 0xffff && bn < HV_STASHES; i = p->stash_next[i], bn++)
+            if (STASH_ASID(&p->stash[i]) == (uint32_t)asid) __atomic_add_fetch(&p->stash[i].gen, 1, __ATOMIC_SEQ_CST);
+        return;
+    }
+    for (int i = 0; i < stash_count(); i++) {
         uint64_t t = __atomic_load_n(&p->stash[i].ttbr0, __ATOMIC_SEQ_CST);
-        if (t && (asid < 0 || (int)(t >> 48) == asid)) __atomic_add_fetch(&p->stash[i].gen, 1, __ATOMIC_SEQ_CST);
+        if (t) __atomic_add_fetch(&p->stash[i].gen, 1, __ATOMIC_SEQ_CST);
+    }
+}
+
+/* Forget the stashed entries for the pages in [lo, lo+span) of one stash. */
+static void stash_drop_span(HvTlbStash *s, uint64_t lo, uint64_t span) {
+    uint32_t n = __atomic_load_n(&s->n, __ATOMIC_RELAXED);
+    if (n > HV_STASH_CAP) n = HV_STASH_CAP;
+    for (uint32_t k = 0; k < n; k++) {
+        HvTlbEntry *e = &s->ent[k];
+        uint64_t rt = __atomic_load_n(&e->read_tag, __ATOMIC_RELAXED), wt = __atomic_load_n(&e->write_tag, __ATOMIC_RELAXED),
+                 xt = __atomic_load_n(&e->exec_tag, __ATOMIC_RELAXED);
+        if (rt == HV_TLB_INVALID && wt == HV_TLB_INVALID && xt == HV_TLB_INVALID) continue;
+        uint64_t tag = rt != HV_TLB_INVALID ? rt + HV_TLB_ADJ : xt != HV_TLB_INVALID ? hv_exec_key(xt, e->addend) : wt + HV_TLB_ADJ;
+        if ((((tag & 0x00ffffffffffffffull & ~(uint64_t)PAGE_MASK) - lo) & 0x00ffffffffffffffull) >= span) continue;
+        __atomic_store_n(&e->read_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
+        __atomic_store_n(&e->write_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
+        __atomic_store_n(&e->exec_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
     }
 }
 
@@ -1601,51 +1679,52 @@ static void stash_drop(HvPerCpu *p, int asid) {
    (never an addend), so a restore racing it reads each entry whole or with a tag gone. */
 static void stash_drop_va(HvPerCpu *p, uint64_t va, int asid) {
     uint64_t pg = va & 0x00ffffffffffffffull & ~(uint64_t)PAGE_MASK; /* tagged addresses: by the low 56 bits */
-    for (int i = 0; i < HV_STASHES; i++) {
+    if (asid >= 0) {
+        /* Only the stashes of that address space: the guest sends thousands of
+           these a second and each one walks a stash's entries. */
+        for (uint16_t i = p->stash_head[STASH_BUCKET(asid)], bn = 0; i != 0xffff && bn < HV_STASHES; i = p->stash_next[i], bn++)
+            if (STASH_ASID(&p->stash[i]) == (uint32_t)asid) stash_drop_span(&p->stash[i], pg, (uint64_t)PAGE_MASK + 1);
+        return;
+    }
+    for (int i = 0; i < stash_count(); i++) {
         HvTlbStash *s = &p->stash[i];
         uint64_t t = __atomic_load_n(&s->ttbr0, __ATOMIC_SEQ_CST);
-        if (!t || (asid >= 0 && (int)(t >> 48) != asid)) continue;
-        uint32_t n = __atomic_load_n(&s->n, __ATOMIC_RELAXED);
-        if (n > HV_STASH_CAP) n = HV_STASH_CAP;
-        for (uint32_t k = 0; k < n; k++) {
-            HvTlbEntry *e = &s->ent[k];
-            uint64_t rt = __atomic_load_n(&e->read_tag, __ATOMIC_RELAXED), wt = __atomic_load_n(&e->write_tag, __ATOMIC_RELAXED),
-                     xt = __atomic_load_n(&e->exec_tag, __ATOMIC_RELAXED);
-            if (rt == HV_TLB_INVALID && wt == HV_TLB_INVALID && xt == HV_TLB_INVALID) continue;
-            uint64_t tag = rt != HV_TLB_INVALID ? rt + HV_TLB_ADJ : xt != HV_TLB_INVALID ? hv_exec_key(xt, e->addend) : wt + HV_TLB_ADJ;
-            if ((tag & 0x00ffffffffffffffull & ~(uint64_t)PAGE_MASK) != pg) continue;
-            __atomic_store_n(&e->read_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
-            __atomic_store_n(&e->write_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
-            __atomic_store_n(&e->exec_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
-        }
+        if (!t) continue;
+        stash_drop_span(s, pg, (uint64_t)PAGE_MASK + 1);
     }
 }
 
 /* stash_drop_va for npages pages from va, in one pass. */
 static void stash_drop_range(HvPerCpu *p, uint64_t va, uint64_t npages, int asid) {
     uint64_t lo = va & 0x00ffffffffffffffull & ~(uint64_t)PAGE_MASK, span = npages << HV_TLB_PAGE_BITS;
-    for (int i = 0; i < HV_STASHES; i++) {
+    if (asid >= 0) {
+        for (uint16_t i = p->stash_head[STASH_BUCKET(asid)], bn = 0; i != 0xffff && bn < HV_STASHES; i = p->stash_next[i], bn++)
+            if (STASH_ASID(&p->stash[i]) == (uint32_t)asid) stash_drop_span(&p->stash[i], lo, span);
+        return;
+    }
+    for (int i = 0; i < stash_count(); i++) {
         HvTlbStash *s = &p->stash[i];
         uint64_t t = __atomic_load_n(&s->ttbr0, __ATOMIC_SEQ_CST);
-        if (!t || (asid >= 0 && (int)(t >> 48) != asid)) continue;
-        uint32_t n = __atomic_load_n(&s->n, __ATOMIC_RELAXED);
-        if (n > HV_STASH_CAP) n = HV_STASH_CAP;
-        for (uint32_t k = 0; k < n; k++) {
-            HvTlbEntry *e = &s->ent[k];
-            uint64_t rt = __atomic_load_n(&e->read_tag, __ATOMIC_RELAXED), wt = __atomic_load_n(&e->write_tag, __ATOMIC_RELAXED),
-                     xt = __atomic_load_n(&e->exec_tag, __ATOMIC_RELAXED);
-            if (rt == HV_TLB_INVALID && wt == HV_TLB_INVALID && xt == HV_TLB_INVALID) continue;
-            uint64_t tag = rt != HV_TLB_INVALID ? rt + HV_TLB_ADJ : xt != HV_TLB_INVALID ? hv_exec_key(xt, e->addend) : wt + HV_TLB_ADJ;
-            if ((((tag & 0x00ffffffffffffffull & ~(uint64_t)PAGE_MASK) - lo) & 0x00ffffffffffffffull) >= span) continue;
-            __atomic_store_n(&e->read_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
-            __atomic_store_n(&e->write_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
-            __atomic_store_n(&e->exec_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
-        }
+        if (!t) continue;
+        stash_drop_span(s, lo, span);
     }
 }
 
 void hv_tlb_stash_drop(HvCpu *cpu, int asid) {
     if (cpu->pc_state) stash_drop(cpu->pc_state, asid);
+}
+
+/* How many stashes are holding an address space: the working set of processes
+   whose user TLB entries are kept across a switch. It says whether there are
+   enough stashes: if this is at the limit and switches are missing their
+   stash, the processes are losing their TLB and walking the page tables
+   again. */
+int hv_stash_live(HvMachine *m) {
+    int n = 0;
+    for (int c = 0; c < HV_MAX_CPUS; c++)
+        for (int i = 0; i < stash_count(); i++)
+            if (m->percpu[c].stash[i].ttbr0) n++;
+    return n;
 }
 
 static int user_entry(const HvTlbEntry *e) {
@@ -1745,15 +1824,33 @@ void hv_tlb_switch_user(HvCpu *cpu, uint64_t old, uint64_t now) {
     uint32_t n = cpu->nuser_fills;
     cpu->nuser_fills = 0;
     HvTlbStash *s = NULL;
-    if (old && n <= HV_STASH_CAP) {
-        for (int i = 0; i < HV_STASHES && !s; i++)
-            if (p->stash[i].ttbr0 == old) s = &p->stash[i];
-        for (int i = 0; i < HV_STASHES && !s; i++)
-            if (!p->stash[i].ttbr0) s = &p->stash[i];
+    if (old) {
+        /* The stash for this address space, found through its bucket (the
+           guest switches address space tens of thousands of times a second,
+           so looking through every stash is too slow once there are many).
+           An ASID can name several address spaces, so the bucket is walked
+           and the TTBR0 checked. */
+        uint16_t asid = (uint16_t)(old >> 48);
+        for (uint16_t i = p->stash_head[STASH_BUCKET(asid)], bn = 0; i != 0xffff && bn < HV_STASHES; i = p->stash_next[i], bn++)
+            if (p->stash[i].ttbr0 == old) { s = &p->stash[i]; break; }
         if (!s) {
-            s = &p->stash[0];
-            for (int i = 1; i < HV_STASHES; i++)
-                if (p->stash[i].used < s->used) s = &p->stash[i];
+            /* No stash for it: take an empty one, else the least recently
+               used one, and give it this address space. */
+            int free_i = -1;
+            int ns = stash_count();
+            for (int i = 0; i < ns; i++) {
+                if (!p->stash[i].ttbr0) { free_i = i; break; }
+            }
+            if (free_i < 0) {
+                free_i = 0;
+                for (int i = 1; i < ns; i++)
+                    if (p->stash[i].used < p->stash[free_i].used) free_i = i;
+                /* It was still holding another address space's entries: that
+                   process lost its TLB and will walk the page tables again. */
+                if (m->stats_interval) m->stats.stash_evict++;
+            }
+            s = &p->stash[free_i];
+            stash_link(p, free_i, asid); /* it may have held another address space */
         }
         __atomic_store_n(&s->ttbr0, old, __ATOMIC_SEQ_CST);
         s->saved_gen = __atomic_load_n(&s->gen, __ATOMIC_SEQ_CST);
@@ -1762,11 +1859,19 @@ void hv_tlb_switch_user(HvCpu *cpu, uint64_t old, uint64_t now) {
     }
     uint32_t k = 0;
     if (n <= HV_USER_FILLS) {
+        /* The stash holds HV_STASH_CAP entries but the fill list can be
+           longer (a browser's process touches many pages). Keep the most
+           recent ones: they are the pages the process is working on now,
+           and the ones it will ask for first when it comes back. All of
+           them are flushed, saved or not: leaving one behind would give the
+           new address space a stale translation (a page of the old process,
+           read as the new one's). */
+        uint32_t keep_from = n > HV_STASH_CAP ? n - HV_STASH_CAP : 0;
         for (uint32_t i = 0; i < n; i++) {
             uint16_t code = cpu->user_fills[i];
             HvTlbEntry *e = &cpu->tlb[0] + code;
             if (!user_entry(e)) continue; /* the slot may hold a kernel page by now */
-            if (s) {
+            if (s && i >= keep_from && k < HV_STASH_CAP) {
                 s->slot[k] = code;
                 s->ent[k++] = *e;
             }
@@ -1779,18 +1884,26 @@ void hv_tlb_switch_user(HvCpu *cpu, uint64_t old, uint64_t now) {
     }
     if (s) s->n = k;
 
-    for (int i = 0; i < HV_STASHES; i++) {
-        HvTlbStash *r = &p->stash[i];
-        if (r->ttbr0 != now) continue;
+    /* The stash for the address space we are switching into, found through its
+       bucket (the guest switches address space tens of thousands of times a
+       second, so looking through every stash is too slow once there are many). */
+    uint16_t now_asid = (uint16_t)(now >> 48);
+    HvTlbStash *r = NULL;
+    uint16_t ridx = 0xffff;
+    for (uint16_t i = p->stash_head[STASH_BUCKET(now_asid)], bn = 0; i != 0xffff && bn < HV_STASHES; i = p->stash_next[i], bn++)
+        if (p->stash[i].ttbr0 == now) { r = &p->stash[i]; ridx = i; break; }
+    if (r) {
         int fresh = __atomic_load_n(&r->gen, __ATOMIC_SEQ_CST) == r->saved_gen;
+        /* The stash is free now: it holds nothing, so it leaves the bucket. */
+        stash_unlink(p, ridx);
         __atomic_store_n(&r->ttbr0, 0, __ATOMIC_SEQ_CST); /* used up either way: the live TLB has them now */
         if (!fresh) {
             if (m->stats_interval) m->stats.stash_stale++;
-            break;
-        }
+        } else {
         /* Writable entries: all their hints, one fence, then each page's code check (write_guard, batched: one fence per
            switch instead of one per entry; every entry is in place before the fence and checked after it). */
         uint16_t pend[HV_STASH_CAP];
+        HvRam *pend_ram[HV_STASH_CAP];
         uint32_t npend = 0;
         for (uint32_t j = 0; j < r->n; j++) {
             const HvTlbEntry *from = &r->ent[j];
@@ -1803,20 +1916,31 @@ void hv_tlb_switch_user(HvCpu *cpu, uint64_t old, uint64_t now) {
                 const uint8_t *host = (const uint8_t *)(uintptr_t)(from->write_tag + HV_TLB_ADJ + from->addend);
                 HvRam *ram = ram_of_host(m, host);
                 if (!ram) e->write_tag = HV_TLB_INVALID;
-                else write_hint(cpu, ram, (uint64_t)(host - ram->host) >> HV_TLB_PAGE_BITS, r->slot[j]), pend[npend++] = (uint16_t)j;
+                else {
+                    write_hint(cpu, ram, (uint64_t)(host - ram->host) >> HV_TLB_PAGE_BITS, r->slot[j]);
+                    /* Keep the ram: the check below needs it again, and looking it
+                       up is a scan over the machine's regions. */
+                    pend_ram[npend] = ram;
+                    pend[npend++] = (uint16_t)j;
+                }
             }
         }
         if (npend) __atomic_thread_fence(__ATOMIC_SEQ_CST);
         for (uint32_t q = 0; q < npend; q++) {
             const HvTlbEntry *from = &r->ent[pend[q]];
             const uint8_t *host = (const uint8_t *)(uintptr_t)(from->write_tag + HV_TLB_ADJ + from->addend);
-            HvRam *ram = ram_of_host(m, host);
+            HvRam *ram = pend_ram[q];
             if (ram && __atomic_load_n(&ram->code_pages[(uint64_t)(host - ram->host) >> HV_TLB_PAGE_BITS], __ATOMIC_RELAXED))
                 (&cpu->tlb[0] + r->slot[pend[q]])->write_tag = HV_TLB_INVALID;
         }
         if (m->stats_interval) m->stats.stash_hits++;
         if (m->stats_interval) m->stats.stash_entries += r->n;
-        break;
+        }
+    } else if (m->stats_interval) {
+        /* No stash for this address space: it was evicted (or it was never
+           switched out here), so its TLB is gone and the guest walks the
+           page tables again for every page it touches. */
+        m->stats.stash_miss++;
     }
     walk_end(cpu);
 }
