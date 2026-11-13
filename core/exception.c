@@ -205,6 +205,23 @@ static uint64_t psci(HvCpu *cpu, uint64_t fn) {
         cpu->x[2] = 0x524f50; /* the values only name keys, and no key is ever used */
         cpu->x[3] = 0x4a4f50;
         return 0;
+    /* The SMC's platform services (XNU osfmk/arm64/smc.c): the guest asks the
+       SMC what the platform can and cannot do. The device log 2026-11-13: the
+       kernel asks the SMC for the platform features at the end of iBootStage2
+       (hvc 0x8300ff01), and the host did not know the call -- it answered
+       "not supported", the kernel panicked, and the machine was stopped with
+       nothing on the screen. Answering "nothing special" (no feature bits)
+       is the honest answer for a platform with no SMC: the guest then carries
+       on with what the hypervisor gives it.
+         0x8300ff00: the platform's constants (a count in x0, the values from
+                      x1 on)
+         0x8300ff01: the platform's features (a bit set in x0) */
+    case 0x8300ff00: /* SMC_PLATFORM_CONST: the count of constants */
+        cpu->x[0] = 0;
+        return 0;
+    case 0x8300ff01: /* SMC_PLATFORM_FEATURE: no feature bits */
+        cpu->x[0] = 0;
+        return 0;
     default:
         if (cpu->m->log) fprintf(stderr, "hengevm: unknown hypervisor call %#llx (x1 %#llx) at el%u\n",
                                  (unsigned long long)fn, (unsigned long long)cpu->x[1], cpu->el);
