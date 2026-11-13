@@ -16,33 +16,72 @@
 #include "translate.h"
 
 /* HV_WARM_RECLAIM=1: after a full JIT flush, retranslate the (va, pa, flags)
-   triples that were hot before it, one per dispatcher turn, instead of waiting
-   for the guest to hit every one cold. Experimental and off by default: no
-   change to the region layout, slots or chains, and lookup() revalidates each
-   entry (hash + page_gen) before publishing anything. */
-#define HV_WARM_N 256
+   triples that were hot before it, a few per dispatcher turn, instead of
+   waiting for the guest to hit every one cold. The code cache fills every ten
+   minutes or so and the flush drops every translation, so the guest walks its
+   way back through everything it runs: the device log 2026-11-13 had six
+   flushes in 26 minutes and the display stood still for 10-50 s after each,
+   which is what an app in front looks like (a chess board that does not move).
+   Putting the hot blocks back first is what makes the app come back.
+   Experimental and off by default: no change to the region layout, slots or
+   chains, and lookup() revalidates each entry (hash + page_gen) before
+   publishing anything. */
+#define HV_WARM_N 1024
 typedef struct {
     HvMachine *m;
     uint64_t va[HV_WARM_N], pa[HV_WARM_N];
     uint32_t flags[HV_WARM_N];
-    uint32_t n, pending, skip;
+    uint64_t n;         /* samples taken: the ring's index (a 64-bit count, so it does not wrap) */
+    uint32_t pending, skip;
+    uint32_t max;      /* how many of the ring to keep (HV_WARM_N: all of it) */
     int on;
+    /* The list as it was when the region was flushed: the blocks the guest was
+       using then. The ring above keeps filling with the blocks the guest asks
+       for after the flush (the retranslation storm's own blocks, most of the
+       time), so without this copy the list to redo would be that storm's list
+       and putting it back would be the storm's work done twice. */
+    uint64_t rva[HV_WARM_N], rpa[HV_WARM_N];
+    uint32_t rflags[HV_WARM_N];
+    uint32_t rn;        /* how many of the redo list are filled */
 } WarmState;
 static WarmState warm = {.on = -1};
 static void warm_step(HvCpu *cpu, HvMachine *m);
 
 static void warm_note(HvMachine *m, uint64_t va, uint64_t pa, uint32_t flags) {
-    if (warm.on < 0) warm.on = getenv("HV_WARM_RECLAIM") != NULL;
+    if (warm.on < 0) {
+        warm.on = getenv("HV_WARM_RECLAIM") != NULL;
+        /* How many of the ring to keep. The hot set of a program is bigger than
+           a few hundred blocks, and this list is what the app comes back on. */
+        warm.max = HV_WARM_N;
+        const char *s = getenv("HV_WARM_N");
+        if (s) {
+            int v = atoi(s);
+            if (v > 0 && (uint32_t)v < warm.max) warm.max = (uint32_t)v;
+        }
+    }
     if (!warm.on) return;
     if (warm.m != m) { warm.m = m, warm.n = 0, warm.pending = 0; }
     if (++warm.skip & 15) return; /* sample 1 in 16 hot lookups */
-    uint32_t i = warm.n++ & (HV_WARM_N - 1);
+    uint32_t i = (uint32_t)(warm.n++ & (HV_WARM_N - 1));
     warm.va[i] = va, warm.pa[i] = pa, warm.flags[i] = flags;
+}
+
+/* The list to redo, taken now: the blocks the guest was using before the
+   flush dropped everything. */
+static void warm_snapshot(void) {
+    uint32_t cnt = warm.n < warm.max ? (uint32_t)warm.n : warm.max;
+    uint32_t start = (uint32_t)(warm.n - cnt) & (HV_WARM_N - 1);
+    for (uint32_t k = 0; k < cnt; k++) {
+        uint32_t i = (start + k) & (HV_WARM_N - 1);
+        warm.rva[k] = warm.va[i], warm.rpa[k] = warm.pa[i], warm.rflags[k] = warm.flags[i];
+    }
+    warm.rn = cnt;
+    __atomic_store_n(&warm.pending, cnt, __ATOMIC_RELAXED);
 }
 
 void hv_flush_blocks(HvMachine *m) {
     if (warm.on == 1 && warm.m == m)
-        warm.pending = warm.n < HV_WARM_N ? warm.n : HV_WARM_N;
+        warm_snapshot();
     /* Every other CPU is parked (stop_the_world): the one moment the TLB layout can change. */
     if ((hv_knob[HV_K_TLBT] != 0) != hv_tlb_tmajor) {
         hv_tlb_tmajor = hv_knob[HV_K_TLBT] != 0;
@@ -250,16 +289,37 @@ flush:
 static void warm_step(HvCpu *cpu, HvMachine *m) {
     if (warm.on != 1 || !warm.pending || warm.m != m) return;
     if (m->flush_pending || __atomic_load_n(&m->stw_active, __ATOMIC_SEQ_CST)) return;
-    uint32_t i = (--warm.pending) & (HV_WARM_N - 1);
-    uint64_t pa = warm.pa[i];
-    const uint8_t *host = hv_phys_ptr(m, pa, 4);
-    if (!host) return;
-    uint64_t off = pa & ((1ull << HV_TLB_PAGE_BITS) - 1);
-    uint32_t avail = (uint32_t)(((1ull << HV_TLB_PAGE_BITS) - off) / 4);
-    if (!avail) return;
-    /* Same entry point a normal dispatcher miss uses: it may find the block
-       already there, retranslate it, or ask for another flush. All are safe. */
-    lookup(cpu, warm.va[i], pa, warm.flags[i], (const uint32_t *)host, avail);
+    /* A few per turn: the list is a thousand blocks, and the guest should not
+       have to wait for the dispatcher to turn that many times to get its own
+       code back. */
+    for (int k = 0; k < 4; k++) {
+        /* Every CPU runs this, so the count down is shared: two CPUs must not
+           take the same entry, and it must not go below zero (that would read
+           past the list). */
+        uint32_t left = __atomic_load_n(&warm.pending, __ATOMIC_RELAXED);
+        uint32_t i = 0;
+        int got = 0;
+        while (left) {
+            if (__atomic_compare_exchange_n(&warm.pending, &left, left - 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+                i = left - 1; /* the newest first: the hottest blocks */
+                got = 1;
+                break;
+            }
+            /* left is what the compare-exchange found: someone else took one. */
+        }
+        if (!got) break;
+        if (i >= warm.rn) continue;
+        uint64_t pa = warm.rpa[i];
+        const uint8_t *host = hv_phys_ptr(m, pa, 4);
+        if (!host) continue;
+        uint64_t off = pa & ((1ull << HV_TLB_PAGE_BITS) - 1);
+        uint32_t avail = (uint32_t)(((1ull << HV_TLB_PAGE_BITS) - off) / 4);
+        if (!avail) continue;
+        /* Same entry point a normal dispatcher miss uses: it may find the block
+           already there, retranslate it, or ask for another flush. All are safe. */
+        lookup(cpu, warm.rva[i], pa, warm.rflags[i], (const uint32_t *)host, avail);
+        if (m->stats_interval) m->stats.warm_blocks++;
+    }
 }
 
 /* WFE. xnu's spin loops arm the exclusive monitor on the lock word (LDAXR)
@@ -783,6 +843,8 @@ static void print_stats(HvCpu *cpu, int force) {
                 s->stash_hits - last.stash_hits ? (double)(s->stash_entries - last.stash_entries) / (s->stash_hits - last.stash_hits) : 0.0);
         fprintf(stderr, "  a switch into an address space with no stash: %.0f/s (it walks the page tables again), stashes that had to give way: %.0f/s, stashes in use: %d of %d\n",
                 RATE(stash_miss), RATE(stash_evict), hv_stash_live(m), HV_STASHES);
+        fprintf(stderr, "  hot blocks put back after a full flush: %.0f/s (the code cache filled and every translation was dropped)\n",
+                RATE(warm_blocks));
         fprintf(stderr, "  tlb misses K/s: el0 empty %.0f el0 conflict %.0f el1 empty %.0f el1 conflict %.0f\n",
                 RATE(tlb_miss_kind[0]) / 1e3, RATE(tlb_miss_kind[1]) / 1e3, RATE(tlb_miss_kind[2]) / 1e3, RATE(tlb_miss_kind[3]) / 1e3);
         fprintf(stderr, "  slow mem causes K/s: mmio %.0f code-page write %.0f page end %.0f tlb miss %.0f other %.0f entry-but-tag %.0f\n",
