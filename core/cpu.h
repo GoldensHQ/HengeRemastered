@@ -160,10 +160,7 @@ typedef struct HvCpu {
     uint32_t next_cid, kernel_gen;
     uint64_t ttbr0_changed_at; /* --stats: host time of the last TTBR0 change */
 
-    /* Generic timer: physical and virtual. The counter is host time scaled to 24 MHz.
-       cntvoff is what the inline counter reads (HV_CPU_CNTVOFF): the guest can
-       set the virtual timestamp (CNTV_TVAL_EL0) to keep its own idea of the
-       time, and the host keeps the counter in step with it that way. */
+    /* Generic timer: physical and virtual. The counter is host time scaled to 24 MHz. */
     uint64_t cntv_ctl, cntv_cval;
     uint64_t cntp_ctl, cntp_cval;
 

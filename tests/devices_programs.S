@@ -61,10 +61,8 @@ PROGRAM p_timer_irq
     msr icc_pmr_el1, x2
     mov x2, #1
     msr icc_igrpen1_el1, x2
-    mrs x3, cntvct_el0
-    movz x4, #24000                // 1 ms at 24 MHz from now
-    add x3, x3, x4
-    msr cntv_cval_el0, x3          // the virtual timer's deadline
+    mov x2, #24000                  // 1 ms at 24 MHz
+    msr cntv_tval_el0, x2
     mov x2, #1
     msr cntv_ctl_el0, x2
     mrs x10, cntvct_el0

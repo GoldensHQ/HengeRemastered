@@ -80,7 +80,6 @@ typedef struct HvStats {
     uint64_t gic_pend_merged;     /* GIC pends dropped because that IRQ was already latched */
     uint64_t wake_signals;        /* hv_cpu_wake calls that had to signal a CPU parked in WFI */
     uint64_t warm_blocks;         /* hot blocks put back after a full JIT flush (HV_WARM_RECLAIM) */
-    uint64_t sysreg_ignored;       /* system register writes the host has no use for (and no storm from) */
     uint64_t sync_len[4], sync_len_ticks[4]; /* those waits by length: under 10 us, 100 us, 1 ms, longer */
     uint64_t sync_probe[4];            /* a wait 100 us long looks at the other CPU: thread off a core, on one, mid walk, mid cache fill */
     uint64_t sync_phase[6];            /* a wait 1 ms long: the other CPU running (guest code or dispatcher), translating, in a helper,
