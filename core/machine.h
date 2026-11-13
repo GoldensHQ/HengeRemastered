@@ -92,6 +92,7 @@ typedef struct HvStats {
     uint64_t stash_saves, stash_hits, stash_entries; /* user TLB entries kept across process switches */
     uint64_t stash_miss;      /* switches into an address space that had no stash: its TLB was lost, so the guest walks the page tables again */
     uint64_t stash_evict;     /* saves that had to displace another address space's stash (the stash was full) */
+    uint64_t stash_stale_use; /* saves that took the slot of a stash a TLBI had already invalidated (its process is gone) */
     uint64_t code_protects;   /* pages that became code (every CPU's TLB scanned for writable entries) */
     uint64_t tlb_miss_kind[4]; /* TLB misses: EL0 empty, EL0 other page there, EL1 empty, EL1 other page there */
     uint64_t stash_stale;     /* process switches that found the stash dropped by a TLBI meanwhile */

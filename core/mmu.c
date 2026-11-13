@@ -1833,12 +1833,27 @@ void hv_tlb_switch_user(HvCpu *cpu, uint64_t old, uint64_t now) {
         for (uint16_t i = p->stash_head[STASH_BUCKET(asid)], bn = 0; i != 0xffff && bn < HV_STASHES; i = p->stash_next[i], bn++)
             if (p->stash[i].ttbr0 == old) { s = &p->stash[i]; break; }
         if (!s) {
-            /* No stash for it: take an empty one, else the least recently
-               used one, and give it this address space. */
+            /* No stash for it: take an empty one, else one whose entries a
+               TLBI has already invalidated, else the least recently used
+               one, and give it this address space. */
             int free_i = -1;
             int ns = stash_count();
             for (int i = 0; i < ns; i++) {
                 if (!p->stash[i].ttbr0) { free_i = i; break; }
+            }
+            if (free_i < 0) {
+                /* A stale one first: its entries are already invalid, so
+                   nothing is lost by giving its slot to another address
+                   space. A process that exits leaves its stash behind for
+                   good (nothing ever asks for it again), and those are what
+                   fill the stash up: the device log 2026-11-13 had every
+                   stash of every CPU full and displacing a live one 185
+                   times a second. */
+                for (int i = 0; i < ns; i++) {
+                    if (!p->stash[i].ttbr0) continue;
+                    if (__atomic_load_n(&p->stash[i].gen, __ATOMIC_RELAXED) != p->stash[i].saved_gen) { free_i = i; break; }
+                }
+                if (free_i >= 0 && m->stats_interval) m->stats.stash_stale_use++;
             }
             if (free_i < 0) {
                 free_i = 0;

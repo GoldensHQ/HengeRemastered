@@ -654,6 +654,54 @@ int main(void) {
         }
     }
 
+    /* A stash whose address space is gone (a TLBI dropped its entries) is
+       taken over before a live one is: nothing is lost by it, and a process
+       that exits leaves its stash behind for good, so those are what fill the
+       stash up. */
+    {
+        static HvCpu scpu2;
+        hv_cpu_reset_index(&scpu2, &m, 4);
+        HvPerCpu *sp2 = scpu2.pc_state;
+        uint64_t other = 9ull << 48 | 0x8000;
+        /* Fill the stash: each switch puts one address space aside. */
+        for (int i = 0; i < HV_STASHES; i++) {
+            uint64_t sp = (uint64_t)(1000 + i) << 48 | 0x4000;
+            scpu2.ttbr0_el1 = sp;
+            hv_tlb_switch_user(&scpu2, sp, other);
+        }
+        checks++;
+        int full = 0;
+        for (int i = 0; i < HV_STASHES; i++)
+            if (sp2->stash[i].ttbr0) full++;
+        if (full != HV_STASHES) {
+            printf("  FAIL the stash holds %d of %d\n", full, HV_STASHES);
+            failures++;
+        }
+        /* The newest one's process is gone: a TLBI dropped its entries. */
+        uint64_t gone = (uint64_t)(1000 + HV_STASHES - 1) << 48 | 0x4000;
+        hv_tlb_stash_drop(&scpu2, (int)(gone >> 48));
+        /* Another address space is switched out: it should take the dead
+           one's slot, not the least recently used one. */
+        uint64_t fresh = 5000ull << 48 | 0x4000;
+        scpu2.ttbr0_el1 = fresh;
+        hv_tlb_switch_user(&scpu2, fresh, other);
+        checks += 2;
+        int took_dead = 0, kept_oldest = 0;
+        uint64_t oldest = 1000ull << 48 | 0x4000;
+        for (int i = 0; i < HV_STASHES; i++) {
+            if (sp2->stash[i].ttbr0 == fresh) took_dead = 1;
+            if (sp2->stash[i].ttbr0 == oldest) kept_oldest = 1;
+        }
+        if (!took_dead) {
+            printf("  FAIL the dead address space's stash was not taken over\n");
+            failures++;
+        }
+        if (!kept_oldest) {
+            printf("  FAIL the least recently used stash was taken instead of the dead one\n");
+            failures++;
+        }
+    }
+
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

@@ -841,8 +841,8 @@ static void print_stats(HvCpu *cpu, int force) {
                 RATE(ijc_light) / 1e3, RATE(xchained));
         fprintf(stderr, "  process switches: %.0f/s saved, %.0f/s restored, %.0f/s dropped by a TLBI (%.0f entries each)\n", RATE(stash_saves), RATE(stash_hits), RATE(stash_stale),
                 s->stash_hits - last.stash_hits ? (double)(s->stash_entries - last.stash_entries) / (s->stash_hits - last.stash_hits) : 0.0);
-        fprintf(stderr, "  a switch into an address space with no stash: %.0f/s (it walks the page tables again), stashes that had to give way: %.0f/s, stashes in use: %d (of %d per CPU)\n",
-                RATE(stash_miss), RATE(stash_evict), hv_stash_live(m), HV_STASHES);
+        fprintf(stderr, "  a switch into an address space with no stash: %.0f/s (it walks the page tables again), stashes that had to give way: %.0f/s, stashes taken over from a process that is gone: %.0f/s, stashes in use: %d (of %d per CPU)\n",
+                RATE(stash_miss), RATE(stash_evict), RATE(stash_stale_use), hv_stash_live(m), HV_STASHES);
         fprintf(stderr, "  hot blocks put back after a full flush: %.0f/s (the code cache filled and every translation was dropped)\n",
                 RATE(warm_blocks));
         fprintf(stderr, "  tlb misses K/s: el0 empty %.0f el0 conflict %.0f el1 empty %.0f el1 conflict %.0f\n",
