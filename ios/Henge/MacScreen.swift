@@ -2,47 +2,204 @@ import SwiftUI
 import UIKit
 
 /// A Mac app's screen (Mac apps with windows, experimental): the windows Henge's AppKit hands over, scaled to fit,
-/// with touches as a mouse (tap to click, one finger to scroll, two fingers to drag, long press for a right click)
-/// and the iOS keyboard as a Mac keyboard.
-final class MacScreenUIView: UIView, UIKeyInput {
+/// with the Mac's pointer drawn over them, fingers as a trackpad (or, in touch mode, as a mouse where they land), and
+/// the iOS keyboard as a Mac keyboard.
+final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private let stage = CALayer()
     private var holders: [CALayer] = []
     var screen = CGSize(width: 1180, height: 680)
 
+    /// The Mac's pointer, drawn over the screen (fingers have none): in the Mac's points, origin bottom left.
+    private var cursor = CGPoint(x: 590, y: 340)
+    private let arrow = CAShapeLayer()
+    private var touchGestures: [UIGestureRecognizer] = []
+    private var padGestures: [UIGestureRecognizer] = []
+
+    /// Trackpad mode (the default): fingers work the pointer as on a Mac's trackpad. Off: touch where to click.
+    static let trackpadKey = "henge.macapps.trackpad"
+    var trackpad = UserDefaults.standard.object(forKey: MacScreenUIView.trackpadKey) as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(trackpad, forKey: Self.trackpadKey)
+            applyMode()
+        }
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = UIColor(white: 0.08, alpha: 1)
+        isMultipleTouchEnabled = true // two-finger taps and slides (a view gets one touch otherwise)
         stage.anchorPoint = .zero
         stage.isGeometryFlipped = true // the Mac's way up: origin at the bottom left
         stage.masksToBounds = true
         stage.backgroundColor = UIColor(white: 0.16, alpha: 1).cgColor
         layer.addSublayer(stage)
+        // Touch mode: a tap clicks where it lands; one finger scrolls, as everywhere on iOS; two drag with the mouse
+        // button down (select, move); a long press right-clicks.
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(doubleTapped(_:)))
         doubleTap.numberOfTapsRequired = 2
         tap.require(toFail: doubleTap)
-        // Fingers: one scrolls, as everywhere on iOS; two drag with the mouse button down (select, move). A mouse's
-        // or trackpad's scrolling (wheel, two fingers on the trackpad) scrolls too.
         let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
         scroll.maximumNumberOfTouches = 1
-        scroll.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        scroll.allowedScrollTypesMask = .all
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pan.minimumNumberOfTouches = 2
-        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
-        press.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        // A mouse or trackpad: the pointer moves the Mac's pointer, its button held down drags, its other button
-        // right-clicks.
+        touchGestures = [tap, doubleTap, pan, scroll, press]
+        // Trackpad mode: one finger moves the pointer, a tap clicks at it (two quick taps double-click), two fingers
+        // tap to right-click and slide to scroll, and a press held a moment then moved drags.
+        let padMove = UIPanGestureRecognizer(target: self, action: #selector(padMoved(_:)))
+        padMove.maximumNumberOfTouches = 1
+        let padTap = UITapGestureRecognizer(target: self, action: #selector(padTapped(_:)))
+        let padRight = UITapGestureRecognizer(target: self, action: #selector(padRightTapped(_:)))
+        padRight.numberOfTouchesRequired = 2
+        let padScroll = UIPanGestureRecognizer(target: self, action: #selector(padScrolled(_:)))
+        padScroll.minimumNumberOfTouches = 2
+        padScroll.maximumNumberOfTouches = 2
+        let padHold = UILongPressGestureRecognizer(target: self, action: #selector(padHeld(_:)))
+        padHold.minimumPressDuration = 0.3
+        padHold.allowableMovement = 10
+        padMove.delegate = self
+        padHold.delegate = self
+        padGestures = [padMove, padTap, padRight, padScroll, padHold]
+        for g in touchGestures + padGestures {
+            g.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            addGestureRecognizer(g)
+        }
+        // A mouse or trackpad attached to the device: its pointer is the Mac's pointer, its button held down drags,
+        // its other button right-clicks, its scrolling scrolls.
+        let wheel = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
+        wheel.allowedScrollTypesMask = .all
+        wheel.allowedTouchTypes = []
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
         let drag = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
         drag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         drag.maximumNumberOfTouches = 1
+        let click = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        click.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        // Only a mouse's or trackpad's: a finger's tap has no buttons, and this took it as a right click where the
+        // finger was (the pointer jumped there and nothing was clicked).
         let rightClick = UITapGestureRecognizer(target: self, action: #selector(rightClicked(_:)))
         rightClick.buttonMaskRequired = .secondary
-        for g in [tap, doubleTap, pan, scroll, press, hover, drag, rightClick] as [UIGestureRecognizer] { addGestureRecognizer(g) }
+        rightClick.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        for g in [wheel, hover, drag, click, rightClick] as [UIGestureRecognizer] { addGestureRecognizer(g) }
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+        pinch.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        addGestureRecognizer(pinch)
+        // The pointer: the Mac's arrow, white with a dark edge, its tip at the point.
+        let path = UIBezierPath()
+        path.move(to: .zero)
+        for p in [CGPoint(x: 0, y: 17), CGPoint(x: 4.2, y: 12.8), CGPoint(x: 7.2, y: 19.4), CGPoint(x: 10, y: 18.2),
+                  CGPoint(x: 7.1, y: 11.8), CGPoint(x: 12.6, y: 11.8)] { path.addLine(to: p) }
+        path.close()
+        arrow.path = path.cgPath
+        arrow.fillColor = UIColor.white.cgColor
+        arrow.strokeColor = UIColor.black.cgColor
+        arrow.lineWidth = 1.1
+        arrow.lineJoin = .round
+        arrow.anchorPoint = .zero
+        arrow.bounds = CGRect(x: 0, y: 0, width: 13, height: 20)
+        arrow.zPosition = 10
+        arrow.shadowOpacity = 0.35
+        arrow.shadowRadius = 1.5
+        arrow.shadowOffset = CGSize(width: 0, height: 1)
+        layer.addSublayer(arrow)
+        applyMode()
         inputAssistantItem.leadingBarButtonGroups = [] // no shortcut bar over the Mac's screen
         inputAssistantItem.trailingBarButtonGroups = []
+    }
+
+    private func applyMode() {
+        touchGestures.forEach { $0.isEnabled = !trackpad }
+        padGestures.forEach { $0.isEnabled = trackpad }
+        placeArrow()
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        padGestures.contains(g) && padGestures.contains(other)
+    }
+
+    /// The arrow at the pointer (the stage is flipped: Core Animation converts).
+    private func placeArrow() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        arrow.position = layer.convert(cursor, from: stage)
+        CATransaction.commit()
+    }
+
+    private func moveCursor(to p: CGPoint) {
+        cursor = CGPoint(x: min(max(p.x, 0), screen.width - 1), y: min(max(p.y, 0), screen.height - 1))
+        arrow.isHidden = false
+        placeArrow()
+        if trackpad { followPointer() }
+    }
+
+    private func pointerEvent(_ type: Int32, clicks: Int32 = 1, flags: UInt = 0) {
+        henge_tl_app_mouse(type, cursor.x, cursor.y, clicks, flags)
+    }
+
+    // MARK: trackpad mode
+
+    private var dragging = false
+    private var lastHold = CGPoint.zero
+    private var lastTap = Date.distantPast
+    private var lastTapAt = CGPoint.zero
+
+    /// Finger movement in this view to the pointer's: as far on the screen as the finger went, a little more.
+    private func pointerDelta(_ d: CGPoint) -> CGPoint {
+        let s = 1.6 / max(shown, 0.01)
+        return CGPoint(x: d.x * s, y: -d.y * s) // the Mac's y runs up
+    }
+
+    @objc private func padMoved(_ g: UIPanGestureRecognizer) {
+        guard !dragging, g.state == .changed else { return }
+        let t = g.translation(in: self)
+        g.setTranslation(.zero, in: self)
+        let d = pointerDelta(t)
+        moveCursor(to: CGPoint(x: cursor.x + d.x, y: cursor.y + d.y))
+        pointerEvent(5, clicks: 0)
+    }
+
+    @objc private func padTapped(_ g: UITapGestureRecognizer) {
+        let quick = Date().timeIntervalSince(lastTap) < 0.4 && hypot(cursor.x - lastTapAt.x, cursor.y - lastTapAt.y) < 6
+        let clicks: Int32 = quick ? 2 : 1
+        lastTap = Date()
+        lastTapAt = cursor
+        pointerEvent(1, clicks: clicks)
+        pointerEvent(2, clicks: clicks)
+    }
+
+    @objc private func padRightTapped(_ g: UITapGestureRecognizer) {
+        pointerEvent(3)
+        pointerEvent(4)
+    }
+
+    private var lastPadScroll = CGPoint.zero
+    @objc private func padScrolled(_ g: UIPanGestureRecognizer) {
+        let t = g.translation(in: self)
+        let phase: Int32 = g.state == .began ? 1 : (g.state == .ended || g.state == .cancelled) ? 8 : 4
+        if g.state == .began { lastPadScroll = .zero }
+        let s = max(shown, 0.01)
+        henge_tl_app_scroll(cursor.x, cursor.y, (t.x - lastPadScroll.x) / s, (t.y - lastPadScroll.y) / s, phase)
+        lastPadScroll = t
+    }
+
+    @objc private func padHeld(_ g: UILongPressGestureRecognizer) {
+        let p = g.location(in: self)
+        switch g.state {
+        case .began:
+            dragging = true
+            lastHold = p
+            pointerEvent(1)
+        case .changed:
+            let d = pointerDelta(CGPoint(x: p.x - lastHold.x, y: p.y - lastHold.y))
+            lastHold = p
+            moveCursor(to: CGPoint(x: cursor.x + d.x, y: cursor.y + d.y))
+            pointerEvent(6)
+        case .ended, .cancelled, .failed:
+            if dragging { pointerEvent(2) }
+            dragging = false
+        default: break
+        }
     }
 
     override func didMoveToWindow() {
@@ -56,15 +213,70 @@ final class MacScreenUIView: UIView, UIKeyInput {
 
     private var fit: CGFloat { min(bounds.width / max(screen.width, 1), bounds.height / max(screen.height, 1)) }
 
+    /// Pinch zoom (1x: the whole screen fits) and where the zoomed screen is moved to (from centred, view points).
+    private var zoom: CGFloat = 1
+    private var offset = CGPoint.zero
+    private var shown: CGFloat { fit * zoom }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        placeStage()
+    }
+
+    /// The screen at the zoom, centred where it is smaller than the view, else moved by the offset but always
+    /// covering the view.
+    private func placeStage() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let s = fit
+        let s = shown, w = screen.width * s, h = screen.height * s
+        var x = (bounds.width - w) / 2 + offset.x, y = (bounds.height - h) / 2 + offset.y
+        x = w > bounds.width ? min(0, max(bounds.width - w, x)) : (bounds.width - w) / 2
+        y = h > bounds.height ? min(0, max(bounds.height - h, y)) : (bounds.height - h) / 2
+        offset = CGPoint(x: x - (bounds.width - w) / 2, y: y - (bounds.height - h) / 2)
         stage.bounds = CGRect(origin: .zero, size: screen)
         stage.transform = CATransform3DMakeScale(s, s, 1)
-        stage.position = CGPoint(x: (bounds.width - screen.width * s) / 2, y: (bounds.height - screen.height * s) / 2)
+        stage.position = CGPoint(x: x, y: y)
         CATransaction.commit()
+        placeArrow()
+    }
+
+    /// Two fingers pinching zoom in and out about the point between them, which stays under them (moving them
+    /// moves the zoomed screen).
+    private var pinchAnchor = CGPoint.zero
+    @objc private func pinched(_ g: UIPinchGestureRecognizer) {
+        let c = g.location(in: self)
+        switch g.state {
+        case .began:
+            pinchAnchor = mac(c)
+        case .changed:
+            zoom = min(max(zoom * g.scale, 1), 4)
+            g.scale = 1
+            placeStage()
+            let now = layer.convert(pinchAnchor, from: stage)
+            offset.x += c.x - now.x
+            offset.y += c.y - now.y
+            placeStage()
+        case .ended, .cancelled:
+            if zoom < 1.05 {
+                zoom = 1
+                offset = .zero
+                placeStage()
+            }
+        default: break
+        }
+    }
+
+    /// Zoomed in, the screen moves to keep the pointer in view.
+    private func followPointer() {
+        guard zoom > 1 else { return }
+        let v = layer.convert(cursor, from: stage), m: CGFloat = 36
+        var d = CGPoint.zero
+        if v.x < m { d.x = m - v.x } else if v.x > bounds.width - m { d.x = bounds.width - m - v.x }
+        if v.y < m { d.y = m - v.y } else if v.y > bounds.height - m { d.y = bounds.height - m - v.y }
+        guard d != .zero else { return }
+        offset.x += d.x
+        offset.y += d.y
+        placeStage()
     }
 
     /// Puts every window the app shows at its place, back to front.
@@ -94,8 +306,8 @@ final class MacScreenUIView: UIView, UIKeyInput {
     private func mac(_ p: CGPoint) -> CGPoint { stage.convert(p, from: layer) }
 
     private func mouse(_ type: Int32, _ p: CGPoint, clicks: Int32 = 1, flags: UInt = 0) {
-        let m = mac(p)
-        henge_tl_app_mouse(type, m.x, m.y, clicks, flags)
+        moveCursor(to: mac(p))
+        henge_tl_app_mouse(type, cursor.x, cursor.y, clicks, flags)
     }
 
     @objc private func tapped(_ g: UITapGestureRecognizer) {
@@ -114,6 +326,26 @@ final class MacScreenUIView: UIView, UIKeyInput {
         softKeyboard.toggle()
         if !isFirstResponder { _ = becomeFirstResponder() }
         reloadInputViews()
+    }
+
+    /// Above the iOS keyboard, the Mac's keys it lacks: esc, tab, the modifiers (held for the next key) and arrows.
+    let sticky = MacStickyKeys()
+    private lazy var keyRow: UIHostingController<MacKeyRow> = {
+        let host = UIHostingController(rootView: MacKeyRow(sticky: sticky, press: { [weak self] code, chars in
+            self?.typeSpecial(code, chars)
+        }, hide: { [weak self] in self?.toggleKeyboard() }))
+        host.sizingOptions = []
+        host.view.backgroundColor = .clear
+        host.view.frame = CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 50)
+        host.view.autoresizingMask = .flexibleWidth
+        return host
+    }()
+    override var inputAccessoryView: UIView? { softKeyboard ? keyRow.view : nil }
+
+    /// A key of the row (esc, tab, an arrow), with the modifiers held for it.
+    func typeSpecial(_ code: UInt16, _ chars: String) {
+        key(code, chars, flags: sticky.flags)
+        sticky.clear()
     }
 
     @objc private func doubleTapped(_ g: UITapGestureRecognizer) {
@@ -139,7 +371,7 @@ final class MacScreenUIView: UIView, UIKeyInput {
         let t = g.translation(in: self), p = mac(g.location(in: self))
         let phase: Int32 = g.state == .began ? 1 : (g.state == .ended || g.state == .cancelled) ? 8 : 4
         if g.state == .began { lastScroll = .zero }
-        let s = max(fit, 0.01)
+        let s = max(shown, 0.01)
         henge_tl_app_scroll(p.x, p.y, (t.x - lastScroll.x) / s, (t.y - lastScroll.y) / s, phase)
         lastScroll = t
     }
@@ -152,7 +384,10 @@ final class MacScreenUIView: UIView, UIKeyInput {
     }
 
     @objc private func hovered(_ g: UIHoverGestureRecognizer) {
-        if g.state == .began || g.state == .changed { mouse(5, g.location(in: self), clicks: 0) }
+        if g.state == .began || g.state == .changed {
+            mouse(5, g.location(in: self), clicks: 0)
+            arrow.isHidden = true // a mouse or trackpad shows its own pointer
+        }
     }
 
     @objc private func dragged(_ g: UIPanGestureRecognizer) {
@@ -177,15 +412,25 @@ final class MacScreenUIView: UIView, UIKeyInput {
     var hasText: Bool { true }
 
     func insertText(_ text: String) {
+        let held = sticky.flags
         for ch in text {
-            let s = String(ch)
-            if s == "\n" { key(36, "\r"); continue }
+            var s = String(ch)
+            if s == "\n" { key(36, "\r", flags: held); continue }
             let (code, shift) = MacKeys.code(for: ch)
-            key(code, s, flags: shift ? 1 << 17 : 0)
+            var flags = held | (shift ? 1 << 17 : 0)
+            // With Command or Control held the key's plain character, as AppKit's key equivalents expect (⌘L, ⌃A);
+            // Shift held from the row makes a letter a capital.
+            if held & (1 << 20 | 1 << 18) != 0 { s = s.lowercased() }
+            else if held & (1 << 17) != 0 { s = s.uppercased(); flags |= 1 << 17 }
+            key(code, s, flags: flags)
         }
+        sticky.clear()
     }
 
-    func deleteBackward() { key(51, "\u{7f}") }
+    func deleteBackward() {
+        key(51, "\u{7f}", flags: sticky.flags)
+        sticky.clear()
+    }
 
     private func key(_ code: UInt16, _ chars: String, flags: UInt = 0) {
         chars.withCString { c in
@@ -215,6 +460,75 @@ final class MacScreenUIView: UIView, UIKeyInput {
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) { pressesEnded(presses, with: event) }
+}
+
+/// Modifiers tapped on the key row: held for the next key, then let go (AppKit's flag bits).
+final class MacStickyKeys: ObservableObject {
+    @Published private(set) var flags: UInt = 0
+    func toggle(_ flag: UInt) { flags ^= flag }
+    func clear() { if flags != 0 { flags = 0 } }
+}
+
+/// The row over the iOS keyboard on a Mac app's screen.
+struct MacKeyRow: View {
+    @ObservedObject var sticky: MacStickyKeys
+    let press: (UInt16, String) -> Void
+    let hide: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            key("esc", 53, "\u{1b}")
+            key("tab", 48, "\t")
+            modifier("⌃", 1 << 18, "Control")
+            modifier("⌥", 1 << 19, "Option")
+            modifier("⇧", 1 << 17, "Shift")
+            modifier("⌘", 1 << 20, "Command")
+            key("←", 123, "\u{F702}")
+            key("↑", 126, "\u{F700}")
+            key("↓", 125, "\u{F701}")
+            key("→", 124, "\u{F703}")
+            Button(action: hide) {
+                Image(systemName: "keyboard.chevron.compact.down")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Desk.text)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+            .accessibilityLabel("Hide keyboard")
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .frame(height: 50)
+    }
+
+    private func key(_ label: String, _ code: UInt16, _ chars: String) -> some View {
+        Button {
+            press(code, chars)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        } label: {
+            Text(label)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Desk.text)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .accessibilityLabel(label)
+    }
+
+    private func modifier(_ symbol: String, _ flag: UInt, _ name: String) -> some View {
+        let on = sticky.flags & flag != 0
+        return Button {
+            sticky.toggle(flag)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        } label: {
+            Text(symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(on ? Color.white : Desk.text)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(on ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .accessibilityLabel(name)
+    }
 }
 
 /// The Mac's key codes (Carbon's kVK_ values) for what the iOS keyboard types.
@@ -298,6 +612,60 @@ struct MacScreenView: UIViewRepresentable {
     func updateUIView(_ v: MacScreenUIView, context: Context) { v.refresh() }
 }
 
+/// The app's menu bar menus (a Mac app's menu bar has no place on the phone), as an iOS menu: built afresh each time
+/// it opens, so items are enabled, ticked and filled in as the app has them then.
+struct MacMenuButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIButton {
+        var c = UIButton.Configuration.plain()
+        c.image = UIImage(systemName: "menubar.rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+        c.baseForegroundColor = UIColor.white.withAlphaComponent(0.9)
+        c.background.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        c.background.cornerRadius = 19
+        c.contentInsets = .zero
+        let b = UIButton(configuration: c)
+        b.showsMenuAsPrimaryAction = true
+        b.menu = UIMenu(children: [UIDeferredMenuElement.uncached { done in done(MacMenuButton.elements()) }])
+        return b
+    }
+
+    func updateUIView(_ b: UIButton, context: Context) {}
+
+    static func elements() -> [UIMenuElement] {
+        guard let raw = henge_tl_app_main_menu(),
+              let items = Unmanaged<NSArray>.fromOpaque(raw).takeRetainedValue() as? [[String: Any]], !items.isEmpty else {
+            return [UIAction(title: "This app has no menus", attributes: .disabled) { _ in }]
+        }
+        return build(items)
+    }
+
+    /// Items as iOS menu elements; a Mac menu's separators become iOS's inline groups.
+    private static func build(_ items: [[String: Any]]) -> [UIMenuElement] {
+        var groups: [[UIMenuElement]] = [[]]
+        for it in items {
+            if it["separator"] as? Bool == true {
+                groups.append([])
+                continue
+            }
+            let title = it["title"] as? String ?? ""
+            let path = (it["path"] as? [NSNumber] ?? []).map { Int32(truncating: $0) }
+            if let kids = it["children"] as? [[String: Any]] {
+                groups[groups.count - 1].append(UIMenu(title: title, children: build(kids)))
+                continue
+            }
+            let enabled = it["enabled"] as? Bool ?? true
+            let state = it["state"] as? Int ?? 0
+            let a = UIAction(title: title, attributes: enabled ? [] : .disabled,
+                             state: state > 0 ? .on : state < 0 ? .mixed : .off) { _ in
+                path.withUnsafeBufferPointer { henge_tl_app_menu_choose($0.baseAddress, Int32(path.count)) }
+            }
+            groups[groups.count - 1].append(a)
+        }
+        let filled = groups.filter { !$0.isEmpty }
+        if filled.count == 1 { return filled[0] }
+        return filled.map { UIMenu(title: "", options: .displayInline, children: $0) }
+    }
+}
+
 /// Where Henge's AppKit's "a window changed" lands (a C callback, on the main thread).
 final class MacScreenHub {
     static let shared = MacScreenHub()
@@ -310,6 +678,7 @@ struct MacAppScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var status = "Loading…"
     @State private var started = false
+    @State private var trackpad = UserDefaults.standard.object(forKey: MacScreenUIView.trackpadKey) as? Bool ?? true
     private let screen = MacAppScreen.screenSize()
 
     /// The Mac's screen in points: the device's long side by short side, made a little larger than the device so
@@ -324,9 +693,21 @@ struct MacAppScreen: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             MacScreenView(screen: screen).ignoresSafeArea()
-            Button { MacScreenHub.shared.view?.toggleKeyboard() } label: {
-                Image(systemName: "keyboard").font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.9))
-                    .frame(width: 38, height: 38).background(.black.opacity(0.45), in: Circle())
+            HStack(spacing: 10) {
+                // Trackpad (fingers move the pointer) or touch (tap where to click).
+                Button {
+                    trackpad.toggle()
+                    MacScreenHub.shared.view?.trackpad = trackpad
+                } label: {
+                    Image(systemName: trackpad ? "cursorarrow" : "hand.point.up.left")
+                        .font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.9))
+                        .frame(width: 38, height: 38).background(.black.opacity(0.45), in: Circle())
+                }
+                MacMenuButton().frame(width: 38, height: 38)
+                Button { MacScreenHub.shared.view?.toggleKeyboard() } label: {
+                    Image(systemName: "keyboard").font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.9))
+                        .frame(width: 38, height: 38).background(.black.opacity(0.45), in: Circle())
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(14)
             if !started || !status.isEmpty {

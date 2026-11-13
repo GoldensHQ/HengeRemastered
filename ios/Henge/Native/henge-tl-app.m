@@ -2,6 +2,7 @@
    against Henge's AppKit (tl/shim/appkit), its windows shown by MacScreenView (Swift) through the calls below. */
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #include <dlfcn.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -118,6 +119,10 @@ static NSArray<NSString *> *arguments_for(NSString *app, NSString *exe) {
                 @"WebUIToolbar,WebUIReloadButton,WebUIBackForwardButton,WebUIHomeButton,WebUISplitTabsButton,"
                 @"InitialWebUI,InitialWebUIWithoutExtensions",
             ]];
+        else if (electron)
+            /* Electron as one process (HENGE_TL_ELECTRON_SINGLE): its Node.js has already enabled V8's WebAssembly
+               trap handler in this process, and the renderer's second enabling would be fatal. */
+            [args addObjectsFromArray:@[@"--single-process", @"--disable-features=RemoteCoreAnimationAPI,WebAssemblyTrapHandler"]];
         else
             [args addObjectsFromArray:@[@"--single-process", @"--disable-features=RemoteCoreAnimationAPI"]];
         [args addObjectsFromArray:@[
@@ -176,6 +181,10 @@ int henge_tl_app_load(const char *app_path, char *err, size_t errlen) {
         /* AppKit's font methods onto UIKit's font class (only those it lacks), now that a Mac app runs. Not on a Mac:
            there CoreText fonts are plain CF objects, and macOS's UIFoundation would take them for AppKit's. */
         hk_font_adopt(nil);
+        hk_surfaces_as_images(); /* a compositor's IOSurface frames, shown */
+        hk_layer_autoresizing(); /* and layers sized by their autoresizing masks, as on a Mac */
+#else
+        if (getenv("HK_SURFACE_COPY")) hk_surfaces_as_images(); /* the Mac test of the iOS way */
 #endif
         atomic_store(&henge_tl_ran, 1);
         henge_tl_mark_ran();
@@ -194,12 +203,66 @@ int henge_tl_app_load(const char *app_path, char *err, size_t errlen) {
     }
 }
 
+/* HENGE_TL_DUMP=1 (henge-env.txt on the phone): each shown window's layer tree, logged 15 and 40 s after the app starts,
+   with where it hangs in Henge's screen: for seeing why something the app draws does not show. */
+static const char *bg_text(CGColorRef c) {
+    static char buf[96];
+    if (!c) return "";
+    const CGFloat *k = CGColorGetComponents(c);
+    size_t n = CGColorGetNumberOfComponents(c);
+    if (n >= 4) snprintf(buf, sizeof buf, " bg(%.2f,%.2f,%.2f a=%.2f)", k[0], k[1], k[2], k[3]);
+    else if (n == 2) snprintf(buf, sizeof buf, " bg(gray %.2f a=%.2f)", k[0], k[1]);
+    else snprintf(buf, sizeof buf, " bg(%zu comps)", n);
+    return buf;
+}
+
+static void dump_layer(CALayer *l, int depth) {
+    if (depth > 14) return;
+    CGRect f = l.frame;
+    id c = l.contents;
+    const char *kind = !c ? "" : CFGetTypeID((__bridge CFTypeRef)c) == CGImageGetTypeID() ? " image" : " contents:other";
+    if (c && CFGetTypeID((__bridge CFTypeRef)c) == CGImageGetTypeID())
+        fprintf(stderr, "%*s%s {%.0f,%.0f,%.0f,%.0f}%s %zux%zu scale=%.1f grav=%s%s%s%s op=%.2f%s\n", depth * 2, "", object_getClassName(l),
+                f.origin.x, f.origin.y, f.size.width, f.size.height, kind, CGImageGetWidth((__bridge CGImageRef)c),
+                CGImageGetHeight((__bridge CGImageRef)c), l.contentsScale, l.contentsGravity.UTF8String, l.hidden ? " HIDDEN" : "",
+                l.geometryFlipped ? " flipped" : "", l.masksToBounds ? " clip" : "", l.opacity,
+                CATransform3DIsIdentity(l.transform) ? "" : " transform");
+    else
+        fprintf(stderr, "%*s%s {%.0f,%.0f,%.0f,%.0f}%s%s%s%s%s op=%.2f%s sub=%lu\n", depth * 2, "", object_getClassName(l), f.origin.x,
+                f.origin.y, f.size.width, f.size.height, kind, bg_text(l.backgroundColor), l.hidden ? " HIDDEN" : "",
+                l.geometryFlipped ? " flipped" : "", l.masksToBounds ? " clip" : "", l.opacity,
+                CATransform3DIsIdentity(l.transform) ? "" : " transform", (unsigned long)l.sublayers.count);
+    for (CALayer *sub in l.sublayers) dump_layer(sub, depth + 1);
+}
+
+static void dump_windows(void) {
+    NSArray<NSWindow *> *ws = hk_visible_windows();
+    fprintf(stderr, "henge: tl: dump: %lu windows\n", (unsigned long)ws.count);
+    for (NSWindow *w in ws) {
+        CALayer *root = [w hk_rootLayer];
+        fprintf(stderr, "henge: tl: dump: window %s frame {%.0f,%.0f,%.0f,%.0f}; hangs in:", object_getClassName(w), w.frame.origin.x,
+                w.frame.origin.y, w.frame.size.width, w.frame.size.height);
+        for (CALayer *up = root.superlayer; up; up = up.superlayer)
+            fprintf(stderr, " %s{%.0f,%.0f,%.0f,%.0f}%s", object_getClassName(up), up.frame.origin.x, up.frame.origin.y, up.frame.size.width,
+                    up.frame.size.height, up.geometryFlipped ? "F" : "");
+        fprintf(stderr, "\n");
+        dump_layer(root, 1);
+    }
+}
+
 int henge_tl_app_run(void) {
     if (!g_exe) return -1;
     int argc = (int)g_args.count;
     const char **argv = calloc((size_t)argc + 1, sizeof *argv);
     for (int i = 0; i < argc; i++) argv[i] = strdup(g_args[i].UTF8String);
     const char *envp[] = {NULL};
+    if (getenv("HENGE_TL_DUMP"))
+        for (int i = 0; i < 2; i++) {
+            CFRunLoopTimerRef d = CFRunLoopTimerCreateWithHandler(NULL, CFAbsoluteTimeGetCurrent() + (i ? 40 : 15), 0, 0, 0,
+                                                                  ^(CFRunLoopTimerRef timer) { dump_windows(); });
+            CFRunLoopAddTimer(CFRunLoopGetMain(), d, kCFRunLoopCommonModes);
+            CFRelease(d);
+        }
     fprintf(stderr, "henge: tl: running the app's main on the main thread\n");
     int rc = tl_run_main(g_exe, argc, argv, envp);
     fprintf(stderr, "henge: tl: the app's main returned %d\n", rc);
@@ -263,6 +326,8 @@ void henge_tl_app_mouse(int type, double sx, double sy, int clicks, unsigned lon
     } else {
         w = window_at(sx, sy, &local);
     }
+    if (getenv("HK_LOG_EVENTS") && type != NSEventTypeMouseMoved && type != NSEventTypeLeftMouseDragged)
+        fprintf(stderr, "henge: tl: mouse %d at %.0f,%.0f (%d clicks): %s\n", type, sx, sy, clicks, w ? "a window" : "no window there");
     if (!w) return;
     if (type == NSEventTypeLeftMouseDown) g_grab = w;
     if (type == NSEventTypeLeftMouseUp) g_grab = nil;
@@ -280,4 +345,57 @@ void henge_tl_app_key(int down, unsigned short keycode, const char *chars, unsig
     if (!w) return;
     NSString *c = chars ? @(chars) : @"";
     hk_post_key(w, down ? NSEventTypeKeyDown : NSEventTypeKeyUp, keycode, c, c, flags);
+}
+
+/* ---- the menu bar's menus, for MacScreenView's menu button ---- */
+
+static NSArray *menu_items(NSMenu *menu, NSArray<NSNumber *> *path, int depth) {
+    if (depth) [menu hk_prepare]; /* menuNeedsUpdate: (menus filled as they open) and the items' enabling */
+    NSMutableArray *out = [NSMutableArray array];
+    NSArray<NSMenuItem *> *items = menu.itemArray;
+    for (NSUInteger i = 0; i < items.count; i++) {
+        NSMenuItem *it = items[i];
+        if (it.isHidden || ([it respondsToSelector:NSSelectorFromString(@"isAlternate")] && ((BOOL (*)(id, SEL))objc_msgSend)(it, NSSelectorFromString(@"isAlternate")))) continue;
+        NSArray *here = [path arrayByAddingObject:@(i)];
+        if (it.isSeparatorItem) {
+            [out addObject:@{@"separator" : @YES, @"path" : here}];
+            continue;
+        }
+        NSString *title = it.title ?: @"";
+        if (!depth && i == 0 && it.submenu) /* the application menu: titled with the app's name */
+            title = [[g_app lastPathComponent] stringByDeletingPathExtension] ?: title;
+        if (!title.length) continue;
+        NSMutableDictionary *d = [@{@"title" : title, @"enabled" : @(it.isEnabled || (!depth && it.submenu)), @"state" : @(it.state),
+                                    @"path" : here} mutableCopy];
+        if (it.submenu && depth < 4) d[@"children"] = menu_items(it.submenu, here, depth + 1);
+        [out addObject:d];
+    }
+    return out;
+}
+
+const void *henge_tl_app_main_menu(void) {
+    NSMenu *bar = NSApp.mainMenu;
+    if (!bar.numberOfItems) return NULL;
+    @autoreleasepool {
+        return (__bridge_retained const void *)menu_items(bar, @[], 0);
+    }
+}
+
+void henge_tl_app_menu_choose(const int *path, int depth) {
+    NSMenu *menu = NSApp.mainMenu;
+    for (int d = 0; menu && d < depth; d++) {
+        NSMenuItem *it = [menu itemAtIndex:path[d]];
+        if (!it) return;
+        if (d == depth - 1) {
+            if (getenv("HK_LOG_EVENTS")) fprintf(stderr, "henge: tl: menu bar item \"%s\" chosen\n", it.title.UTF8String);
+            if (!it.isEnabled) return;
+            /* sent from the app's run loop, as a menu's action is, not from inside iOS's menu callback */
+            NSMenu *m = menu;
+            NSInteger at = path[d];
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{ [m performActionForItemAtIndex:at]; });
+            CFRunLoopWakeUp(CFRunLoopGetMain());
+            return;
+        }
+        menu = it.submenu;
+    }
 }

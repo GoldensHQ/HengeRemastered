@@ -77,6 +77,7 @@ HK_FN(OSStatus, DisableSecureEventInput, (void)) { return 0; }
 HK_FN(uint32_t, GetCurrentKeyModifiers, (void)) { return 0; }
 HK_FN(uint8_t, LMGetKbdType, (void)) { return 40; /* an ANSI keyboard */ }
 HK_FN(uint8_t, LMGetKbdLast, (void)) { return 40; }
+HK_FN(uint32_t, KBGetLayoutType, (int16_t keyboardType)) { return 'ANSI'; /* kKeyboardANSI */ }
 HK_FN(OSStatus, TSMSetDocumentProperty, (void *doc, uint32_t tag, uint32_t size, void *data)) { return 0; }
 HK_FN(OSStatus, TSMRemoveDocumentProperty, (void *doc, uint32_t tag)) { return 0; }
 
@@ -95,6 +96,9 @@ static CFDictionaryRef us_keyboard(void) {
         @"TISPropertyInputSourceIsEnabled" : @YES,
         @"TISPropertyInputSourceIsSelected" : @YES,
         @"TISPropertyInputSourceLanguages" : @[ @"en" ],
+        /* a placeholder for the layout's 'uchr' data (UCKeyTranslate below knows the US layout without it); GLFW
+           refuses to start without some */
+        (__bridge NSString *)hk_kTISPropertyUnicodeKeyLayoutData : [NSData dataWithBytes:"uchr-us\0" length:8],
     };
     return CFBridgingRetain(d);
 }
@@ -107,16 +111,27 @@ HK_FN(CFArrayRef, TISCreateASCIICapableInputSourceList, (void)) {
     CFRelease(s);
     return a;
 }
-/* No 'uchr' layout data is available, so kTISPropertyUnicodeKeyLayoutData answers NULL. */
 HK_FN(void *, TISGetInputSourceProperty, (CFTypeRef source, CFStringRef key)) {
     if (!source || !key || CFGetTypeID(source) != CFDictionaryGetTypeID()) return NULL;
     return (void *)CFDictionaryGetValue((CFDictionaryRef)source, key);
 }
+/* The US layout's characters by Mac key code (ANSI positions), plain and with Shift. */
+static const char kUSPlain[52] = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\t `";
+static const char kUSShift[52] = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\0LJ\"K:|<?NM>\t ~";
 HK_FN(OSStatus, UCKeyTranslate, (const void *layout, uint16_t keyCode, uint16_t action, uint32_t modifiers, uint32_t keyboardType,
                                  uint32_t options, uint32_t *deadKeyState, unsigned long maxLength, unsigned long *actualLength,
                                  UniChar *chars)) {
-    if (actualLength) *actualLength = 0;
-    return -1;
+    /* modifiers: EventModifiers >> 8, where shift is 0x02 and caps lock 0x04 */
+    if (deadKeyState) *deadKeyState = 0;
+    unichar c = 0;
+    if (keyCode < 51) c = (unsigned char)((modifiers & 0x02) ? kUSShift : kUSPlain)[keyCode];
+    if (c && (modifiers & 0x04) && c >= 'a' && c <= 'z') c -= 32;
+    if (keyCode == 36) c = '\r';
+    if (keyCode == 51) c = 8;
+    if (keyCode == 53) c = 27;
+    if (actualLength) *actualLength = c && maxLength ? 1 : 0;
+    if (c && maxLength && chars) chars[0] = c;
+    return 0;
 }
 
 /* ================================================================ processes */
@@ -801,6 +816,34 @@ HK_FN(OSStatus, SecTrustSettingsCopyTrustSettings, (CFTypeRef certificate, uint3
     SEC_OUT(settings);
     return kHKErrSecNoTrustSettings;
 }
+/* Code-signing requirements (macOS's requirement language, which iOS's Security cannot parse): a requirement is made
+   (its text kept, as a CF string) and every check against one passes; iOS's sandbox is the app's real boundary.
+   Chromium builds one from its own signature at startup and stops if it gets none. */
+HK_FN(OSStatus, SecRequirementCreateWithString, (CFStringRef text, uint32_t flags, CFTypeRef *requirement)) {
+    if (requirement) *requirement = text ? CFStringCreateCopy(NULL, text) : CFSTR("");
+    return 0;
+}
+HK_FN(OSStatus, SecRequirementCreateWithStringAndErrors, (CFStringRef text, uint32_t flags, CFErrorRef *errors,
+                                                         CFTypeRef *requirement)) {
+    if (errors) *errors = NULL;
+    if (requirement) *requirement = text ? CFStringCreateCopy(NULL, text) : CFSTR("");
+    return 0;
+}
+HK_FN(OSStatus, SecRequirementCopyString, (CFTypeRef requirement, uint32_t flags, CFStringRef *text)) {
+    if (text) *text = requirement && CFGetTypeID(requirement) == CFStringGetTypeID() ? CFStringCreateCopy(NULL, requirement) : CFSTR("");
+    return 0;
+}
+HK_FN(OSStatus, SecCodeCheckValidity, (CFTypeRef code, uint32_t flags, CFTypeRef requirement)) { return 0; }
+HK_FN(OSStatus, SecCodeCheckValidityWithErrors, (CFTypeRef code, uint32_t flags, CFTypeRef requirement, CFErrorRef *errors)) {
+    if (errors) *errors = NULL;
+    return 0;
+}
+HK_FN(OSStatus, SecStaticCodeCheckValidity, (CFTypeRef code, uint32_t flags, CFTypeRef requirement)) { return 0; }
+HK_FN(OSStatus, SecStaticCodeCheckValidityWithErrors, (CFTypeRef code, uint32_t flags, CFTypeRef requirement, CFErrorRef *errors)) {
+    if (errors) *errors = NULL;
+    return 0;
+}
+
 HK_FN(OSStatus, SecCodeCopyGuestWithAttributes, (CFTypeRef host, CFDictionaryRef attributes, uint32_t flags, CFTypeRef *guest)) {
     SEC_OUT(guest);
     return kHKErrSecUnimplemented;
