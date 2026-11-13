@@ -1597,11 +1597,12 @@ static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
 /* The stashes holding an address space, by ASID: the guest switches address
    space tens of thousands of times a second and a TLBI names an ASID, so the
    stashes of an ASID are found through their bucket and not by looking at
-   every stash. The stashes are in buckets by the low bits of the ASID (each
-   stash holds the address space's own TTBR0, so it knows its ASID). An ASID
-   can name several address spaces (xnu gives one hardware ASID to more than
-   one), so a bucket can hold several of them. */
-#define STASH_BUCKET(asid) ((uint32_t)(asid) & (HV_STASH_BUCKETS - 1))
+   every stash. The stashes are in buckets by a hash of the ASID (each stash
+   holds the address space's own TTBR0, so it knows its ASID), so the buckets
+   stay even however the guest numbers its processes. An ASID can name several
+   address spaces (xnu gives one hardware ASID to more than one), so a bucket
+   can hold several of them. */
+#define STASH_BUCKET(asid) ((((uint32_t)(asid) * 0x9E3779B1u) >> 24) & (HV_STASH_BUCKETS - 1))
 #define STASH_ASID(s) ((uint32_t)((s)->ttbr0 >> 48))
 
 /* How many stashes to use: all of them by default. HV_STASHES=N uses fewer, for
@@ -1813,9 +1814,7 @@ void hv_tlb_switch_user(HvCpu *cpu, uint64_t old, uint64_t now) {
     HvPerCpu *p = cpu->pc_state;
     HvMachine *m = cpu->m;
     if (old == now) return; /* the same address space: a TLB tagged by ASID would keep everything too */
-    static int no_stash = -1; /* HV_NO_STASH: a switch just drops the user entries */
-    if (no_stash < 0) no_stash = getenv("HV_NO_STASH") != NULL;
-    if (!p || current_asid(cpu) < 0 || m->watch_va || m->watch_pa || no_stash) {
+    if (!p || current_asid(cpu) < 0 || m->watch_va || m->watch_pa || m->no_stash) {
         hv_tlb_flush_user(cpu);
         return;
     }

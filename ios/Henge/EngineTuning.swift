@@ -114,8 +114,11 @@ enum EngineTuning {
            debugging, put HV_EXIT_CHECKS=2 in Documents/henge-env.txt. */
         unsetenv("HV_EXIT_CHECKS")
         /* Off has to be set explicitly: the engine's own default is now 1, so
-           merely unsetting the variable would leave this on. */
-        if d.object(forKey: syncWaitKey) as? Bool == false { env["HV_SYNC_WAIT"] = "0" }
+           merely unsetting the variable would leave this on. And on has to
+           unset it: the variable stays in the process's environment from the
+           last time it was off, and the engine reads it when the machine
+           starts, so without this the switch could only be turned off. */
+        if d.object(forKey: syncWaitKey) as? Bool == false { env["HV_SYNC_WAIT"] = "0" } else { unsetenv("HV_SYNC_WAIT") }
         /* The translation layer's 60 GB of fixed high-address reservations are
            only needed when a Mac app actually runs (henge_ios_take_high_room).
            Held from launch they fragment the address space and starve guest

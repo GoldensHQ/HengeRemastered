@@ -33,8 +33,8 @@ int main(int argc, char **argv) {
     hv_cpu_reset_index(&cpu, &m, 0);
 
     /* Each address space gets a page of its own, filled into the TLB. */
-    uint64_t bases[256];
-    if (nspaces > 256) nspaces = 256;
+    uint64_t bases[512];
+    if (nspaces > 512) nspaces = 512;
     for (int i = 0; i < nspaces; i++) {
         bases[i] = (uint64_t)(i + 1) << 48 | (0x100000000ull + (uint64_t)i * 0x1000000ull);
     }

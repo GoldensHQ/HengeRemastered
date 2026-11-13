@@ -155,10 +155,17 @@ typedef struct HvStats {
    processes (each with its own address space) and switches tens of thousands
    of times a second. With few stashes, a process switched out is evicted
    before it comes back and its TLB is lost for good -- the guest then walks
-   the page tables again for every page it touches. So there are more of
+   the page tables again for every page it touches. So there are many of
    them, and a process that comes back finds its own stash by address space
-   rather than taking whichever one was least recently used. */
-#define HV_STASHES 64
+   rather than taking whichever one was least recently used.
+
+   How many: the device log 2026-11-13 (a browser with a few apps open) had
+   every stash of every CPU full -- 253 address spaces in play -- and was
+   displacing one of them 185 times a second, which is the cost the stash was
+   there to save. A stash only holds what it is given (the entries of one
+   address space, a few hundred), so the memory is what is kept, not the
+   space reserved for it. */
+#define HV_STASHES 256
 #define HV_STASH_CAP 1024
 typedef struct HvTlbStash {
     uint64_t ttbr0;      /* the address space (0: empty); read by other CPUs */
@@ -329,6 +336,10 @@ typedef struct HvMachine {
        sleeping on one target's ack_seq meant the other targets' answers could
        not wake it, so it waited out the whole 100 us timeout. */
     uint32_t ack_any, ack_any_waiters;
+    /* HV_NO_STASH: a process switch drops the user entries instead of putting
+       them aside. Read when the machine is made, so the setting takes effect
+       the next time a Mac starts and not only after Henge is reopened. */
+    int no_stash;
 } HvMachine;
 
 static inline uint32_t hv_block_hash(uint64_t va, uint64_t pa, uint32_t flags, uint32_t gen, uint32_t mask) {
