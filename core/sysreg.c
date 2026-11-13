@@ -130,7 +130,13 @@ static int read_reg(HvCpu *cpu, uint32_t reg, uint64_t *v) {
         *v = (cpu->csselr_el1 >> 1) == 0 ? (127u << 13 | 7u << 3 | 2) : (2047u << 13 | 15u << 3 | 2);
         return 0;
 
-    /* Generic timer */
+    /* Generic timer.
+       The physical timer (CRm 2): the deadline at op2 0, the control at 1.
+       The virtual timer (CRm 3): the control at op2 1, the deadline at 2.
+       op2 0 of CRm 3 and op2 2 of CRm 2 are not timers (the assembler does
+       not know them): the guest writes the first of them 117000 times a
+       second, and treating it as the virtual timer's deadline made the timer
+       expire at once, over and over -- an interrupt storm. */
     case R(3, 3, 14, 0, 0): *v = CNTFRQ; return 0;
     case R(3, 3, 14, 0, 1): case R(3, 3, 14, 0, 5): *v = now; return 0;
     case R(3, 3, 14, 0, 2): case R(3, 3, 14, 0, 6): *v = now - cpu->cntvoff; return 0;
@@ -242,12 +248,21 @@ static int write_reg(HvCpu *cpu, uint32_t reg, uint64_t v) {
     case R(3, 0, 14, 1, 0): cpu->cntkctl_el1 = v; cpu->el0_cnt = (uint32_t)(v & 3); return 0;
     case R(2, 0, 0, 2, 2): cpu->mdscr_el1 = v; return 0;
     case R(3, 2, 0, 0, 0): cpu->csselr_el1 = v & 0xf; return 0;
-    case R(3, 3, 14, 2, 0): cpu->cntp_cval = counter() + (uint64_t)(int64_t)(int32_t)v; break;
-    case R(3, 3, 14, 2, 1): cpu->cntp_ctl = v & 3; break;
-    case R(3, 3, 14, 2, 2): cpu->cntp_cval = v; break;
-    case R(3, 3, 14, 3, 0): cpu->cntv_cval = counter() - cpu->cntvoff + (uint64_t)(int64_t)(int32_t)v; break;
-    case R(3, 3, 14, 3, 1): cpu->cntv_ctl = v & 3; break;
-    case R(3, 3, 14, 3, 2): cpu->cntv_cval = v; break;
+    case R(3, 3, 14, 2, 0): cpu->cntp_cval = counter() + (uint64_t)(int64_t)(int32_t)v; break;  /* CNTP_CVAL_EL0 */
+    case R(3, 3, 14, 2, 1): cpu->cntp_ctl = v & 3; break;                                          /* CNTP_CTL_EL0 */
+    case R(3, 3, 14, 3, 0): /* CNTV_TVAL_EL0: the virtual timestamp. The guest writes it on
+                               every context switch (the device log 2026-11-13: 117000
+                               writes a second, one and three quarters times per
+                               switch). It is a counter the host keeps in step with,
+                               not the timer's deadline: taking it for the deadline
+                               made the virtual timer expire at once, the guest
+                               take the interrupt, write the timestamp again, and
+                               the timer expire at once again -- an interrupt storm
+                               that took the frame rate to zero. */
+        cpu->cntvoff = counter() - v;
+        break;
+    case R(3, 3, 14, 3, 1): cpu->cntv_ctl = v & 3; break;                                          /* CNTV_CTL_EL0 */
+    case R(3, 3, 14, 3, 2): cpu->cntv_cval = v; break;                                                /* CNTV_CVAL_EL0 */
     default: goto other;
     }
     /* Timer outputs follow their registers at once, as in hardware: a masked
@@ -266,6 +281,12 @@ other:
     }
     /* Debug and PMU registers: ignored. */
     if ((reg >> 14) == 2 || (((reg >> 7) & 15) == 9 && (reg >> 14) == 3)) return 0;
+    /* The timer-space register that is not a timer (op2 2 of CRm 2): ignored,
+       as the rest of the unimplemented space is. */
+    if (reg == R(3, 3, 14, 2, 2)) {
+        if (m->stats_interval) m->stats.sysreg_ignored++;
+        return 0;
+    }
     /* Apple implementation-defined registers (op0 3, CRn 15): ignored, see read_reg. */
     if ((reg >> 14) == 3 && ((reg >> 7) & 15) == 15) {
         if (m->log) fprintf(stderr, "hengevm: write to implementation-defined S3_%u_C15_C%u_%u ignored\n", (reg >> 11) & 7,

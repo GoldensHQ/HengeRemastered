@@ -119,6 +119,12 @@ int main(void) {
         check("sysregs", "VBAR", c.x[18], c.vbar_el1);
         check("sysregs", "CNTV_CVAL", c.x[21], 0x123);
         check("sysregs", "CNTV_CTL ISTATUS", c.x[23], 5);
+        /* The virtual timestamp is a counter the guest keeps in step with (it
+           writes it on every context switch), not the timer's deadline: taking
+           it for the deadline made the timer expire at once, over and over.
+           It reads back what was written, up to the ticks that passed. */
+        check("sysregs", "CNTV_TVAL reads back what was written", c.x[25] - 0x456 < 24000, 1);
+        check("sysregs", "CNTV_TVAL left the deadline alone", c.x[26], 0x123);
     }
     mach_timebase_info_data_t tb;
     mach_timebase_info(&tb);

@@ -845,6 +845,7 @@ static void print_stats(HvCpu *cpu, int force) {
                 RATE(stash_miss), RATE(stash_evict), RATE(stash_stale_use), hv_stash_live(m), HV_STASHES);
         fprintf(stderr, "  hot blocks put back after a full flush: %.0f/s (the code cache filled and every translation was dropped)\n",
                 RATE(warm_blocks));
+        fprintf(stderr, "  system register writes ignored: %.0f/s (registers the host has no use for)\n", RATE(sysreg_ignored));
         fprintf(stderr, "  tlb misses K/s: el0 empty %.0f el0 conflict %.0f el1 empty %.0f el1 conflict %.0f\n",
                 RATE(tlb_miss_kind[0]) / 1e3, RATE(tlb_miss_kind[1]) / 1e3, RATE(tlb_miss_kind[2]) / 1e3, RATE(tlb_miss_kind[3]) / 1e3);
         fprintf(stderr, "  slow mem causes K/s: mmio %.0f code-page write %.0f page end %.0f tlb miss %.0f other %.0f entry-but-tag %.0f\n",

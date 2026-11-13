@@ -164,6 +164,10 @@ PROGRAM p_sysregs
     mov x22, #1
     msr cntv_ctl_el0, x22
     mrs x23, cntv_ctl_el0      // enabled and already expired: ISTATUS set
+    mov x24, #0x456
+    msr cntv_tval_el0, x24     // the virtual timestamp: a counter, not the deadline
+    mrs x25, cntvct_el0       // what the guest last set it to
+    mrs x26, cntv_cval_el0    // the deadline is untouched by it
 END p_sysregs
 
 // The test raises the IRQ line before running; it is masked until DAIFClr.
