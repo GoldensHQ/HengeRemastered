@@ -96,7 +96,15 @@ enum EngineTuning {
         if d.bool(forKey: superblocksKey) { env["HV_SUPERBLOCKS"] = "1" } else { unsetenv("HV_SUPERBLOCKS") }
         if d.bool(forKey: wfiSpinKey) { env["HV_WFI_SPIN"] = "50" }
         if d.object(forKey: fastFlushKey) as? Bool == false { env["HV_FLUSH"] = "0" }
-        if d.bool(forKey: fastmemKey) { env["HV_FASTMEM"] = "1" }
+        /* Off has to be written explicitly as "0": the engine's own default is
+           ON, and a previous "on" left HV_FASTMEM=1 in this process's
+           environment (apply() only setenv()s the keys in env, it never clears
+           old ones). Just skipping the key -- what this did before -- left the
+           switch unable to turn fastmem off: the log's second tuning block
+           showed no HV_FASTMEM while the engine still logged "fastmem:
+           ENABLED ... sites=3331". On writes "1" for the same reason, so a
+           value left over from a previous "off" cannot keep it off. */
+        env["HV_FASTMEM"] = d.bool(forKey: fastmemKey) ? "1" : "0"
         if d.bool(forKey: lateSwitchFlushKey) { env["HV_SWITCH_FLUSH"] = "3" }
         /* The engine caches each of these on first use, so a switch needs Henge
            to be quit and reopened, not just another Mac start. Unset on off so

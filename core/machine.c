@@ -714,6 +714,13 @@ void hv_cpu_reset_index(HvCpu *cpu, HvMachine *m, uint32_t index) {
     cpu->m = m;
     cpu->index = index;
     cpu->cntvoff = m->cntvoff;
+    /* The fastmem window starts closed: the JIT's check reads the window's
+       first granule, and one so far above any guest address that the range
+       check always fails (see mmu.h). A CPU that joins a machine with a window
+       already published gets it. */
+    cpu->fm_g14[0] = HV_FASTMEM_OFF_G14;
+    cpu->fm_g14[1] = HV_FASTMEM_OFF_G14;
+    hv_fastmem_attach(cpu);
     cpu->pc_state = &m->percpu[index];
     m->cpus[index] = cpu;
     if (m->ncpus <= (int)index) m->ncpus = (int)index + 1;

@@ -98,6 +98,25 @@ typedef struct HvCpu {
        Bits 63..48, as ijc_salt; a new value empties that half of the tables. */
     uint64_t ret_salt[2] __attribute__((aligned(128)));
     uint64_t helper_came_from; /* 0x510: where hv_helper_entry was called from, to tell if it goes back there */
+    /* HV_FASTMEM: the linear-window fast path (see mmu.h). The JIT reads these
+       with x28, so its check needs neither a literal nor a register of its own.
+       One window per privilege level: [0] for the accesses an EL0 block makes,
+       [1] for the ones an EL1 block makes. They are kept apart because the
+       same guest address can be mapped differently for the two (the kernel
+       sees a user page with the kernel's permissions), and an EL0 block must
+       never reach a window that holds kernel memory.
+
+       These are per-CPU mirrors of the window from the earlier design, in
+       which emitted code read them; the refill path now uses the global
+       window state in mmu.c instead. No emitted code reads them. They stay in
+       the gap before the TLB so the layout assertions below keep the TLB at
+       its fixed 0x580 offset. */
+    uint64_t fm_g14[2];    /* [0] EL0, [1] EL1: the window's first granule (base >> 14) */
+    uint64_t fm_map[2];    /* [0] EL0, [1] EL1: the window's granule map (see mmu.h) */
+    int64_t  fm_addend[2]; /* host = va + fm_addend[el] for every va in the window */
+    uint64_t fm_active[2]; /* [0] EL0, [1] EL1: 1 while that level's map has any fast granule */
+    uint64_t fm_hits;      /* HV_FASTMEM_TRACE: the fast path's hits */
+    uint64_t fm_misses;    /* HV_FASTMEM_TRACE: the accesses that fell back to the software TLB */
     /* 0x580: [0] EL0 and unprivileged accesses, [1] EL1, [2] EL1 with PSTATE.PAN set,
        so toggling PAN (the kernel does it around every user copy) flushes nothing.
        [slot][EL0, EL1, EL1 with PAN, unused]: a slot's three in one 128-byte cache line. */
@@ -215,6 +234,12 @@ typedef struct HvCpu {
 #define HV_CPU_SP_EL1      0x398
 #define HV_CPU_IJC_TAB     0x440
 #define HV_CPU_TLB         0x580
+#define HV_CPU_FM_G14     0x518 /* the fastmem windows: see mmu.h */
+#define HV_CPU_FM_MAP     (HV_CPU_FM_G14 + 16)
+#define HV_CPU_FM_ADDEND  (HV_CPU_FM_G14 + 32)
+#define HV_CPU_FM_ACTIVE  (HV_CPU_FM_G14 + 48)
+#define HV_CPU_FM_HITS    (HV_CPU_FM_G14 + 64)
+#define HV_CPU_FM_MISSES  (HV_CPU_FM_G14 + 72)
 #define HV_CPU_RET_SALT    0x500
 #define HV_CPU_GADDEND     0x4c0
 #define HV_CPU_XJUMP_THUNK 0x4e0
@@ -266,6 +291,12 @@ _Static_assert(offsetof(HvCpu, ijc_thunk) == HV_CPU_IJC_THUNK, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, spsel) == HV_CPU_SPSEL, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, sp_el1) == HV_CPU_SP_EL1, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, ijc_tab) == HV_CPU_IJC_TAB, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, fm_g14) == HV_CPU_FM_G14, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, fm_map) == HV_CPU_FM_MAP, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, fm_addend) == HV_CPU_FM_ADDEND, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, fm_active) == HV_CPU_FM_ACTIVE, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, fm_hits) == HV_CPU_FM_HITS, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, fm_misses) == HV_CPU_FM_MISSES, "HvCpu layout");
 _Static_assert(HV_IJC_TABLES == 16, "ijc_tab has one pointer per table");
 _Static_assert(sizeof(HvTlbEntry) == 32, "TLB entries are indexed with lsl #5");
 

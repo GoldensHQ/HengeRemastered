@@ -699,10 +699,21 @@ static void print_stats(HvCpu *cpu, int force) {
     double dt = (double)(now - last_t) / 24e6;
     HvStats *s = &m->stats;
     /* HV_FASTMEM_TRACE: how often the linear window actually caught an access.
-       Zero behaviour change when the trace knob is off (the JIT emits no counters). */
-    uint64_t fh_now = __atomic_load_n(&hv_fastmem_win.hits, __ATOMIC_RELAXED);
-    uint64_t fm_now = __atomic_load_n(&hv_fastmem_win.misses, __ATOMIC_RELAXED);
-    double fh = (double)(fh_now - last_fm_hits), fmm = (double)(fm_now - last_fm_misses);
+       The JIT counts per CPU (one hot line each, no cross-CPU contention), so
+       the report has to sum the CPUs. Reading hv_fastmem_win.hits instead
+       showed "fastmem 0K/s hit 0%" forever: nothing ever wrote those two
+       fields, which made the A/B numbers look like the fast path never hit.
+       Zero behaviour change when the trace knob is off (no counters are
+       touched); the counters are updated by the C refill path on a miss. */
+    uint64_t fh_now = 0, fm_now = 0;
+    for (int i = 0; i < m->ncpus; i++) {
+        HvCpu *c = m->cpus[i];
+        if (!c) continue;
+        fh_now += __atomic_load_n(&c->fm_hits, __ATOMIC_RELAXED);
+        fm_now += __atomic_load_n(&c->fm_misses, __ATOMIC_RELAXED);
+    }
+    double fh = fh_now >= last_fm_hits ? (double)(fh_now - last_fm_hits) : 0.0;
+    double fmm = fm_now >= last_fm_misses ? (double)(fm_now - last_fm_misses) : 0.0;
     last_fm_hits = fh_now, last_fm_misses = fm_now;
 #define RATE(f) ((double)(s->f - last.f) / dt)
     fprintf(stderr,

@@ -90,25 +90,53 @@ uint32_t hv_mmu_access(HvCpu *cpu, uint64_t va, HvAccess acc, int el, uint64_t *
    and NULL is returned. */
 const uint32_t *hv_mmu_fetch(HvCpu *cpu, uint64_t va, uint64_t *pa, uint32_t *avail);
 
-/* ---- HV_FASTMEM: experimental linear-RAM fast path (DEFAULT ON) ----
-   Enabled unless HV_FASTMEM=0; the runtime probe still decides go/no-go from
-   real TLB fills and disables the window fail-closed on any doubt.
-   Translated plain scalar load/stores whose guest VA lies
-   in a runtime-validated, 1 GB-aligned, linearly mapped RAM window compute the
-   host address as `va + addend` directly, skipping the inline software-TLB tag
-   compare. The window is published here and read by JIT code at runtime, so a
-   single store of `active = 0` (fail-closed) makes every already-emitted fast
-   path fall back to the original TLB path without invalidating any JIT code.
+/* ---- HV_FASTMEM: the linear-RAM fast path on TLB misses ----
+   When the guest's RAM is mapped linearly over a range of guest addresses, the
+   host address of an access in that range is `va + addend`. The window is
+   discovered at run time (see mmu.c) from real TLB fills, and a per-granule
+   map says which pages have been verified as safe to serve from it.
 
-   Offsets 0/8/16/24 below are the byte offsets the JIT's LDR uses (LDR_X scales
-   by 8). Keep the first four fields in this order. */
-#define HV_FASTMEM_SHIFT 30 /* window is 2^30 = 1 GB; the JIT range-checks with a shift */
+   The fast path lives in hv_tlb_refill, i.e. AFTER the software TLB has
+   missed. The translator emits no window check at all: a guest that hits its
+   TLB -- almost every access in a real macOS guest -- pays nothing for
+   fastmem, and its JIT output is byte-for-byte what HV_FASTMEM=0 produces.
+   On a miss, a verified granule lets the refill fill the TLB entry directly
+   instead of walking the page tables.
+
+   Loads AND stores are served that way. What makes a store safe is the map:
+   one byte per 16 KB granule of the window, per privilege level, saying what
+   may be done with that granule (HV_FASTMEM_NONE / _LOAD / _STORE). A granule
+   is verified only after a real page walk of it, so a page that is not mapped
+   yet is never fast, and a store needs the granule to be writable, so a
+   read-only page, a device page or a page that has become code keeps the
+   software TLB -- and with it the write tag that makes the store trap.
+
+   There is one map per privilege level, because the same guest address can be
+   mapped differently for EL0 and EL1, and an EL0 block must never reach a
+   window that holds kernel memory. */
+#define HV_FASTMEM_SHIFT 30                          /* the window is 2^30 = 1 GB */
+#define HV_FASTMEM_EL0   0                          /* the window for the accesses an EL0 block makes */
+#define HV_FASTMEM_EL1   1                          /* the window for the accesses an EL1 block makes */
+/* The window's first granule when there is none: kept for a CPU that has not
+   been given a window yet (nothing reads it on the fast path any more). */
+#define HV_FASTMEM_OFF_G14 (1ull << 40)
+/* One byte per 16 KB granule of the 1 GB window. The low two bits are the
+   state, the rest is the counter of the misses the granule took (the fast
+   path is for the granules the software TLB keeps missing). */
+#define HV_FASTMEM_MAP_BYTES (1u << (HV_FASTMEM_SHIFT - HV_TLB_PAGE_BITS)) /* 65536 */
+#define HV_FASTMEM_NONE   0   /* the fast path may not be used here */
+#define HV_FASTMEM_LOAD   1   /* a load may use it */
+#define HV_FASTMEM_STORE  2   /* a load and a store may use it */
+#define HV_FASTMEM_STATE_MASK 3u
+/* How many real walks a granule must take before later misses are served from
+   the map: a few genuine page-table walks are the proof that the mapping is
+   linear and the permissions are what the map says. */
+#define HV_FASTMEM_MISSES 4
 typedef struct HvFastmemWin {
-    uint64_t active;   /* 0 = gate closed / invalidated; 1 = fast path allowed */
-    uint64_t base;     /* guest VA base of the linear window (1 GB-aligned) */
-    int64_t  addend;   /* host = va + addend for every va in [base, base+2^SHIFT) */
-    uint64_t hits;     /* HV_FASTMEM_TRACE: JIT fast-path hits (for verification) */
-    uint64_t misses;   /* HV_FASTMEM_TRACE: window checks that fell back to the software TLB */
+    uint64_t base[2];    /* [0] EL0, [1] EL1: the window's base VA (1 GB-aligned), 0 = none */
+    int64_t  addend[2];  /* host = va + addend[el] for every va in the window */
+    uint64_t hits;       /* unused: the trace counters live in HvCpu */
+    uint64_t misses;     /* unused: the trace counters live in HvCpu */
 } HvFastmemWin;
 
 extern HvFastmemWin hv_fastmem_win;
@@ -123,5 +151,12 @@ int hv_fastmem_emit(void);
 int hv_fastmem_trace(void);        /* 1 iff HV_FASTMEM_TRACE is set (count hits) */
 void hv_fastmem_report(FILE *f);   /* the single go/no-go decision line */
 void hv_fastmem_reset(void);       /* cold-boot reset: clear the immutable window for a new machine */
+void hv_fastmem_attach(HvCpu *cpu); /* a CPU joins the machine: give it the window that is published */
+/* The window's map state for a guest address (for the tests): 0 = the fast path
+   may not be used there, 1 = a load may, 2 = a load and a store may. */
+uint8_t hv_fastmem_map_state(int el, uint64_t va);
+/* Clear the map's granules (keep the window): the benchmark uses it so every
+   shape starts from the same state, and a machine reset uses it too. */
+void hv_fastmem_map_reset(void);
 
 #endif
