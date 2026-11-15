@@ -14,10 +14,11 @@ complete=1
 for f in "$DEPS/include/slirp/libslirp.h" \
          "$DEPS/lib/libslirp.a" "$DEPS/lib/libglib-2.0.a" \
          "$DEPS/lib/libintl.a" "$DEPS/lib/libpcre2-8.a" \
-         "$DEPS/lib/libhusk_rppairing.a"; do
-    [ -e "$f" ] || complete=0
+         "$DEPS/lib/libffi.a" "$DEPS/lib/libhusk_rppairing.a"; do
+    [ -s "$f" ] || complete=0
 done
-[ -d "$DEPS/StikJIT.xcframework" ] || complete=0
+[ -s "$DEPS/StikJIT.xcframework/Info.plist" ] || complete=0
+[ -s "$DEPS/StikJIT.xcframework/ios-arm64/StikJIT.framework/StikJIT" ] || complete=0
 
 if ((complete)); then
     echo "iOS dependencies already present in $DEPS"

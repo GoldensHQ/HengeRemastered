@@ -45,6 +45,8 @@ PCRE2_URL="https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/p
 PCRE2_SHA="d34f02e113cf7193a1ebf2770d3ac527088d485d4e047ed10e5d217c6ef5de96"
 PCRE2_PATCH_URL="https://wrapdb.mesonbuild.com/v2/pcre2_10.44-2/get_patch"
 PCRE2_PATCH_SHA="4336d422ee9043847e5e10dbbbd01940d4c9e5027f31ccdc33a7898a1ca94009"
+PROXY_LIBINTL_REV="33934de09af6a6627eb44e310a8079df009abdbb"
+PROXY_LIBINTL_URL="https://github.com/frida/proxy-libintl.git"
 
 ARCH=arm64
 SDK=iphoneos
@@ -105,6 +107,29 @@ fetch_unpack() { # url sha256
         tar -xf "$DL/$name" -C "$SRC"
         touch "$stamp"
     fi
+}
+
+fetch_git_commit() { # url revision directory
+    local url="$1" rev="$2" dir="$3" attempt current
+    current="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+    if [ "$current" = "$rev" ]; then
+        return
+    fi
+    for attempt in 1 2 3; do
+        echo "[fetch] $(basename "$dir") $rev (attempt $attempt)"
+        rm -rf "$dir"
+        mkdir -p "$dir"
+        git -C "$dir" init -q
+        git -C "$dir" remote add origin "$url"
+        if git -C "$dir" fetch --depth 1 origin "$rev" \
+            && git -C "$dir" checkout --detach "$rev"; then
+            current="$(git -C "$dir" rev-parse HEAD)"
+            [ "$current" = "$rev" ] && return
+        fi
+        sleep $((attempt * 2))
+    done
+    echo "Could not fetch $url at $rev" >&2
+    exit 1
 }
 
 stage() { [ -f "$STAMPS/$1" ]; } # has a stage finished?
@@ -191,9 +216,15 @@ fetch_unpack "$SLIRP_URL" "$SLIRP_SHA"
 
 # Meson looks for these exact names in glib's subproject cache. Supplying the
 # checksummed files ourselves avoids Meson's less resilient urllib downloader.
-PCRE_CACHE="$SRC/glib-2.83.0/subprojects/packagecache"
+GLIB_SRC="$SRC/glib-2.83.0"
+PCRE_CACHE="$GLIB_SRC/subprojects/packagecache"
 fetch_file "$PCRE2_URL" "$PCRE2_SHA" "$PCRE_CACHE/pcre2-10.44.tar.bz2"
 fetch_file "$PCRE2_PATCH_URL" "$PCRE2_PATCH_SHA" "$PCRE_CACHE/pcre2_10.44-2_patch.zip"
+
+# GLib normally clones proxy-libintl through a Git wrap. Prefetch the pinned
+# commit with retries so a transient clone failure cannot fail the build.
+fetch_git_commit "$PROXY_LIBINTL_URL" "$PROXY_LIBINTL_REV" \
+    "$GLIB_SRC/subprojects/proxy-libintl"
 
 CROSS_IOS="$WORK/cross-ios.meson"
 CROSS_DARWIN="$WORK/cross-darwin.meson"
@@ -231,7 +262,7 @@ if ! stage libslirp; then
     echo "[build] libslirp-v4.9.1"
     if [ ! -f "$SRC/libslirp-v4.9.1/.henge-patched" ]; then
         ( cd "$SRC/libslirp-v4.9.1" && patch -p1 -N -r - < "$PATCHES/$SLIRP_PATCH" ) \
-            > "$WORK/libslirp-patch.log" 2>&1 || true
+            > "$WORK/libslirp-patch.log" 2>&1 || fail_log libslirp-patch "$WORK/libslirp-patch.log"
         touch "$SRC/libslirp-v4.9.1/.henge-patched"
     fi
     rm -rf "$SRC/libslirp-v4.9.1/_henge_build"
@@ -285,11 +316,13 @@ required=(
     "$DEPS/lib/libglib-2.0.a"
     "$DEPS/lib/libintl.a"
     "$DEPS/lib/libpcre2-8.a"
+    "$DEPS/lib/libffi.a"
     "$DEPS/lib/libhusk_rppairing.a"
-    "$DEPS/StikJIT.xcframework"
+    "$DEPS/StikJIT.xcframework/Info.plist"
+    "$DEPS/StikJIT.xcframework/ios-arm64/StikJIT.framework/StikJIT"
 )
 for f in "${required[@]}"; do
-    if [ ! -e "$f" ]; then
+    if [ ! -s "$f" ]; then
         echo "Missing iOS dependency: $f" >&2
         exit 1
     fi

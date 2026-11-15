@@ -40,7 +40,13 @@ jobs:
           path: |
             Henge/build/ios-deps
             Henge/ios/deps
-          key: ios-deps-${{ hashFiles('Henge/ios/scripts/build_deps.sh', 'Henge/ios/scripts/patches/**', 'Henge/third_party/rppairing-ios/Cargo.toml', 'Henge/third_party/rppairing-ios/Cargo.lock', 'Henge/ci/build-stikjit.sh', 'Henge/ci/stikjit-high-address.patch') }}
+          key: ios-deps-${{ runner.os }}-${{ hashFiles('Henge/ios/scripts/build_deps.sh', 'Henge/ios/scripts/patches/**', 'Henge/third_party/rppairing-ios/Cargo.toml', 'Henge/third_party/rppairing-ios/Cargo.lock', 'Henge/third_party/rppairing-ios/src/lib.rs', 'Henge/ci/build-stikjit.sh', 'Henge/ci/stikjit-high-address.patch') }}
+
+      - name: Cache Rust registry
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Henge/third_party/rppairing-ios/Cargo.lock') }}
 
       - name: Install build tools
         run: |
