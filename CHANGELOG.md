@@ -6,6 +6,21 @@ Every change keeps its original author in the git history.
 
 ## Unreleased
 
+### First build no longer needs Husk
+- `ios/scripts/fetch_deps.sh` used to copy prebuilt libraries, StikJIT and the
+  pairing library out of a built Husk checkout, and `Makefile`'s `IOS_DEPS`
+  fell back to Husk's sysroot for libslirp's headers. A fresh checkout can now
+  build with no Husk at all.
+- New `ios/scripts/build_deps.sh` cross-compiles libffi, glib (+ proxy-libintl,
+  pcre2) and libslirp from SHA-256-pinned upstream tarballs, builds
+  `StikJIT.xcframework` from StikDebug/StikJIT via `ci/build-stikjit.sh`, and
+  builds `libhusk_rppairing.a` from the vendored Rust crate in
+  `third_party/rppairing-ios` (Husk `afe83d45`, GPL-2.0-or-later).
+- `Makefile`'s `IOS_DEPS` defaults to `ios/deps`, with an `ios-check-deps`
+  target and a clear error if the headers are missing. `ci/build-bitrise.sh`
+  no longer clones Husk. Build products stay in `build/ios-deps/` and
+  `ios/deps/`, both gitignored.
+
 ### The screen is a Magic Trackpad 2
 - The session's trackpad is no longer a relative mouse: the engine presents it to the Mac as
   a Magic Trackpad 2 (Apple's vendor multitouch format) on the xHCI USB bus, so the guest's

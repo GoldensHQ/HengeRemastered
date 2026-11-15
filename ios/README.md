@@ -2,10 +2,12 @@
 
 The Henge app on HengeVM's engine. Build: `ios/scripts/package_ipa.sh` (writes
 `~/Desktop/Henge.ipa`; `--trollstore` writes `Henge.tipa`, for TrollStore and
-TrollStore Lite, without the entitlements TrollStore bans). Needs Xcode 27 or later, xcodegen,
-and the prebuilt pieces
-`ios/scripts/fetch_deps.sh` copies from Husk (StikJIT, the pairing library,
-libslirp and glib for iOS). `HENGE_ENTITLEMENTS` picks the app's entitlements file
+TrollStore Lite, without the entitlements TrollStore bans). Needs Xcode 27 or later,
+xcodegen, meson, ninja, pkg-config, cmake and rustup for the first build:
+`ios/scripts/fetch_deps.sh` (also called by the packager) cross-compiles
+libffi/glib/libslirp from upstream, builds StikJIT from its own upstream, and
+builds the vendored pairing crate -- no Husk checkout. See
+[`scripts/build_deps.sh`](scripts/build_deps.sh). `HENGE_ENTITLEMENTS` picks the app's entitlements file
 (default `Henge/Henge.entitlements`). A free personal team uses
 `Henge/Henge.personal.entitlements`: pass it to xcodebuild as a build setting
 (`xcodebuild ... HENGE_ENTITLEMENTS=Henge/Henge.personal.entitlements`, since
@@ -64,6 +66,7 @@ the packager as an environment variable (`HENGE_ENTITLEMENTS=... ios/scripts/pac
   macOS uses and which run as they are, so Henge needs an A14 or M1 or newer.
 
 Code from Husk (GPL-2.0-or-later): `Henge/JIT/*`, `Henge/HengeLog.swift`,
-`Henge/Native/henge-ios-jit.*`, `henge-brk.S`, `HengeJITHelper/`. StikJIT is
+`Henge/Native/henge-ios-jit.*`, `henge-brk.S`, `HengeJITHelper/`, and the
+pairing crate in `third_party/rppairing-ios` (see its README). StikJIT is
 MPL-2.0 and idevice MIT (`Henge/Resources/legal/`); `tcg-apple-jit.h` is QEMU's
 (LGPL-2.1). See [docs/licensing.md](../docs/licensing.md).

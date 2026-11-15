@@ -79,14 +79,25 @@ Then a Henge folder in the Mac's home folder is the same folder as Files › Hen
 
 To use Henge, install the [latest release](https://github.com/Leviidev/Henge/releases). Every change lands on `main` as it's made, so `main` can be unfinished between releases.
 
-On a Mac with Xcode 27 or later and `xcodegen`. Henge takes StikJIT, on-device pairing, libslirp and glib from a built [Husk](https://github.com/Leviidev/Husk) checkout at `~/Documents/Coding/Husk` (set `HUSK` to use another path):
+On a Mac with Xcode 27 or later, `xcodegen`, `meson`, `ninja`, `pkg-config`, `cmake` and a Rust toolchain with the `aarch64-apple-ios` target (Homebrew's `rust`
+ships it; with rustup, `rustup target add aarch64-apple-ios`):
 
 ```bash
+brew install xcodegen meson ninja pkg-config cmake rust
 ios/scripts/fetch_deps.sh
 tools/build_ios_restore.sh
 make ios-lib
 ios/scripts/package_ipa.sh
 ```
+
+The first command is self-contained: on a fresh checkout it cross-compiles
+libffi, glib, libintl, pcre2 and libslirp from pinned upstream tarballs, builds
+StikJIT from StikDebug/StikJIT 1.9.0, and builds the on-device pairing library
+from the vendored Rust crate in `third_party/rppairing-ios`. **No
+[Husk](https://github.com/Leviidev/Husk) checkout is needed.** Products go to
+`ios/deps/` (gitignored) and `build/ios-deps/`; later runs reuse them, and
+`fetch_deps.sh` is a no-op once they are complete. `package_ipa.sh` calls it too,
+so the four commands above work even if you skip the first one.
 
 That produces `~/Desktop/Henge.ipa`, and `package_ipa.sh --trollstore` writes `Henge.tipa`.
 

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * On-device remote pairing (iOS 27 and later): src/rppairing-ios, linked as
- * libhusk_rppairing.a by scripts/build_rppairing_ios.sh. Keep in step with
- * src/rppairing-ios/src/lib.rs.
+ * On-device remote pairing (iOS 27 and later): third_party/rppairing-ios,
+ * built into libhusk_rppairing.a by ios/scripts/build_deps.sh. Keep in step
+ * with third_party/rppairing-ios/src/lib.rs.
  */
 #ifndef HUSK_RPPAIRING_H
 #define HUSK_RPPAIRING_H

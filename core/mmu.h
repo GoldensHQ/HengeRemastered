@@ -96,12 +96,13 @@ const uint32_t *hv_mmu_fetch(HvCpu *cpu, uint64_t va, uint64_t *pa, uint32_t *av
    discovered at run time (see mmu.c) from real TLB fills, and a per-granule
    map says which pages have been verified as safe to serve from it.
 
-   The fast path lives in hv_tlb_refill, i.e. AFTER the software TLB has
-   missed. The translator emits no window check at all: a guest that hits its
-   TLB -- almost every access in a real macOS guest -- pays nothing for
-   fastmem, and its JIT output is byte-for-byte what HV_FASTMEM=0 produces.
-   On a miss, a verified granule lets the refill fill the TLB entry directly
-   instead of walking the page tables.
+   The fast path lives AFTER the software TLB has missed, in the out-of-line
+   part of each translated block: on a miss the emitted cold code checks the
+   map and, if the granule is verified, computes host = addr + addend and
+   jumps straight to the memory instruction. Only when that fails does it
+   call hv_tlb_refill (which tries the same map in C) or the helper. A guest
+   that hits its TLB -- almost every access in a real macOS guest -- never
+   executes any of it.
 
    Loads AND stores are served that way. What makes a store safe is the map:
    one byte per 16 KB granule of the window, per privilege level, saying what
@@ -140,7 +141,8 @@ typedef struct HvFastmemWin {
 } HvFastmemWin;
 
 extern HvFastmemWin hv_fastmem_win;
-extern uint64_t hv_fastmem_sites;  /* fastmem checks emitted by the translator */
+extern uint64_t hv_fastmem_sites;       /* hot-path checks emitted (always 0 now) */
+extern uint64_t hv_fastmem_cold_sites;  /* out-of-line checks emitted for TLB misses */
 /* 1 iff the fastmem gate is on (default). Also emits the one-line go/no-go log
    when a decision is pending (translation runs with the guest SIMD saved, so
    stdio is safe here). */

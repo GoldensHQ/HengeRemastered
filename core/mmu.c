@@ -707,7 +707,8 @@ void hv_kva_hist_dump(FILE *f) {
    software TLB's eight, and it turns a random access into a 1.5 MB table into
    a load from one hot line and one small map. */
 HvFastmemWin hv_fastmem_win;        /* the window's base and addend, per level */
-uint64_t hv_fastmem_sites;          /* incremented by translate.c */
+uint64_t hv_fastmem_sites;          /* hot-path checks: none are emitted now */
+uint64_t hv_fastmem_cold_sites;     /* out-of-line checks emitted by translate.c */
 
 #define FM_NEED_DEFAULT 64         /* consecutive clean linear fills to enable */
 #define FM_SAMPLE 4096             /* fills sampled for the report's busiest-bucket list */
@@ -838,10 +839,9 @@ void hv_fastmem_map_reset(void) {
     }
 }
 
-/* Whether the runtime probe still considers the window usable. The
-   translator no longer emits a fastmem check -- the fast path is in
-   hv_tlb_refill -- so this is only the go/no-go state of the C refill path;
-   the test harness reads it to check that the gate is re-read on a reset. */
+/* Whether new blocks should get the out-of-line fastmem check. The hot path
+   never gets one; this is the go/no-go state of the probe, read at translation
+   time. The test harness also uses it to check the gate is re-read on reset. */
 int hv_fastmem_emit(void) {
     fm_ensure_gate();
     if (!fm_gate) return 0;
@@ -918,6 +918,8 @@ void hv_fastmem_report(FILE *f) {
         fprintf(f, "fastmem: DISABLED reason=%s fills=%u streak=%u headroom=%dGB kva_bucket=%d sites=%llu\n",
                 fm_reason(fm_log_reason), fm_checks, fm_log_streak, fm_headroom_gb, dom,
                 (unsigned long long)hv_fastmem_sites);
+    fprintf(f, "  fastmem out-of-line sites %llu (the hot path emits none)\n",
+            (unsigned long long)hv_fastmem_cold_sites);
     /* Where the fills were: the busiest buckets by clean fills, so the next run
        can tell whether the window sits where the guest spends its time. */
     {

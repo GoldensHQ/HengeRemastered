@@ -1,14 +1,27 @@
 #!/bin/zsh
-# Copies the prebuilt iOS pieces Henge links into ios/deps (not in git):
-#   StikJIT.xcframework   Built-in StikJIT (MPL-2.0), as Husk vendors it
-#   libhusk_rppairing.a   on-device pairing (Husk's src/rppairing-ios, scripts/build_rppairing_ios.sh)
-#   libslirp, glib, intl, pcre2 (arm64 iOS static libraries, Husk's scripts/build_ios.sh)
+# Ensures ios/deps/ holds everything the iOS build needs. On a fresh clone this
+# builds each dependency from upstream sources and the vendored Rust crate --
+# no Husk checkout. See build_deps.sh for what comes from where.
+#
+# This is the entry point the README, package_ipa.sh and CI call. It is cheap
+# when the dependencies are already staged (a file check, no rebuild).
 set -e
-HUSK=${HUSK:-$HOME/Documents/Coding/Husk}
-DEPS="$(cd "$(dirname "$0")/.." && pwd)/deps"
-mkdir -p "$DEPS/lib"
-rm -rf "$DEPS/StikJIT.xcframework"
-ditto "$HUSK/src/app/Frameworks/StikJIT.xcframework" "$DEPS/StikJIT.xcframework"
-cp "$HUSK/build/ios-arm64/lib/libhusk_rppairing.a" "$DEPS/lib/"
-for l in libslirp libglib-2.0 libintl libpcre2-8; do cp "$HUSK/build/ios-arm64/sysroot/lib/$l.a" "$DEPS/lib/"; done
-echo "deps in $DEPS"
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+DEPS="$(cd "$HERE/.." && pwd)/deps"
+
+complete=1
+for f in "$DEPS/include/slirp/libslirp.h" \
+         "$DEPS/lib/libslirp.a" "$DEPS/lib/libglib-2.0.a" \
+         "$DEPS/lib/libintl.a" "$DEPS/lib/libpcre2-8.a" \
+         "$DEPS/lib/libhusk_rppairing.a"; do
+    [ -e "$f" ] || complete=0
+done
+[ -d "$DEPS/StikJIT.xcframework" ] || complete=0
+
+if ((complete)); then
+    echo "iOS dependencies already present in $DEPS"
+    exit 0
+fi
+
+exec "$HERE/build_deps.sh" "$@"

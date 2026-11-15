@@ -140,11 +140,12 @@ clean:
 
 # ---- iOS: the engine as a static library for the Henge app (ios/) ----
 # make ios-lib -> build/ios/libhengevm.a. Networking links the arm64 iOS builds
-# of libslirp and glib from Husk's sysroot (scripts there make them); see ios/README.md.
+# of libslirp and glib that ios/scripts/build_deps.sh stages in ios/deps/.
 IOS_SDK = $(shell xcrun --sdk iphoneos --show-sdk-path)
 IOS_CC = xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0 -isysroot $(IOS_SDK)
-# ios/deps/include/slirp first when it holds libslirp's headers (they are all the engine takes from there).
-IOS_DEPS ?= $(if $(wildcard ios/deps/include/slirp/libslirp.h),$(CURDIR)/ios/deps,$(HOME)/Documents/Coding/Husk/build/ios-arm64/sysroot)
+# The engine only needs libslirp's headers from there; the app's Xcode target
+# searches ios/deps/lib for the archives. No Husk checkout is involved.
+IOS_DEPS ?= $(CURDIR)/ios/deps
 IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp
 IB = build/ios
 IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/snapshot.c host/net_slirp.c host/dns_proxy.c host/share.c host/audio_mac.c host/hvsparse.c host/usb_host.c \
@@ -183,7 +184,15 @@ $(IB)/tl/shim/hk_symbols.o: $(IB)/tl/shim/hk_symbols.c
 $(IB)/libhengetl.a: $(TL_IOS_OBJ) $(TL_SHIM_IOS_OBJ) $(IB)/tl/shim/hk_symbols.o
 	rm -f $@
 	xcrun --sdk iphoneos libtool -static -o $@ $(TL_IOS_OBJ) $(TL_SHIM_IOS_OBJ) $(IB)/tl/shim/hk_symbols.o
-ios-lib: $(IB)/libhengevm.a $(IB)/libhengetl.a
+.PHONY: ios-check-deps
+ios-check-deps:
+	@test -f $(IOS_DEPS)/include/slirp/libslirp.h || { \
+	    echo "missing $(IOS_DEPS)/include/slirp/libslirp.h" >&2; \
+	    echo "run ios/scripts/fetch_deps.sh to build the iOS dependencies" >&2; \
+	    exit 1; \
+	}
+
+ios-lib: ios-check-deps $(IB)/libhengevm.a $(IB)/libhengetl.a
 .PHONY: ios-lib
 
 # What each object was built against (see DEPFLAGS).

@@ -106,11 +106,9 @@ typedef struct HvCpu {
        sees a user page with the kernel's permissions), and an EL0 block must
        never reach a window that holds kernel memory.
 
-       These are per-CPU mirrors of the window from the earlier design, in
-       which emitted code read them; the refill path now uses the global
-       window state in mmu.c instead. No emitted code reads them. They stay in
-       the gap before the TLB so the layout assertions below keep the TLB at
-       its fixed 0x580 offset. */
+       The out-of-line (cold) fastmem check reads these with x28; the hot
+       path reads none of them. They sit in the gap before the TLB so the
+       layout assertions below keep the TLB at its fixed 0x580 offset. */
     uint64_t fm_g14[2];    /* [0] EL0, [1] EL1: the window's first granule (base >> 14) */
     uint64_t fm_map[2];    /* [0] EL0, [1] EL1: the window's granule map (see mmu.h) */
     int64_t  fm_addend[2]; /* host = va + fm_addend[el] for every va in the window */

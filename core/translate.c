@@ -50,6 +50,8 @@ typedef struct {
     uint64_t site;      /* guest PC of the instruction that branches out of line */
     uint32_t retry;     /* loads and stores: where their translation starts, to run again after a refill */
     uint32_t rflags;    /* hv_tlb_refill's flags for it (0: no refill, straight to the helper) */
+    uint32_t op_at;     /* loads and stores: the memory instruction, for the cold fastmem path */
+    uint8_t fm_cold;    /* emit the cold fastmem check in front of the refill */
     uint8_t plain;      /* exits: an ordinary branch (see put_branch_exit); 2: one whose exit_req check is done already */
 } Ool;
 
@@ -122,6 +124,10 @@ static __thread Emit E; /* each CPU translates on its own thread, outside the tr
 #define SBFM_X(d, n, immr, imms) (0x93400000u | (immr) << 16 | (imms) << 10 | (n) << 5 | (d))
 #define UBFM_X(d, n, immr, imms) (0xd3400000u | (immr) << 16 | (imms) << 10 | (n) << 5 | (d))
 #define BFM_X(d, n, immr, imms) (0xb3400000u | (immr) << 16 | (imms) << 10 | (n) << 5 | (d))
+/* AND (immediate): the map byte's state is the low two bits, bit 1 is the
+   write permission. N = 1 in both encodings; #2 uses the rotated form. */
+#define AND_MASK3_X(d, n) (0x92400400u | (n) << 5 | (d)) /* and xd, xn, #3 */
+#define AND_MASK2_X(d, n) (0x927f0000u | (n) << 5 | (d)) /* and xd, xn, #2 */
 #define B_OP 0x14000000u
 #define MOV_X(d, m) (0xaa0003e0u | (m) << 16 | (d))
 #define ADD_SP_TO(d) (0x910003e0u | (d)) /* add xd, sp, #0: what mov from SP is (an ORR would read XZR) */
@@ -1074,12 +1080,12 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
        makes an access that runs into the next page miss. Uses no flags. */
     int el_idx = g_el;
     uint32_t slow = ~0u;
-    /* HV_FASTMEM no longer emits anything here. The software-TLB check below
-       is the primary path: in a real guest almost every access hits it, and a
-       window check in front of it was a per-access tax (the device log showed
-       sites=3331 with no walk to save). Instead hv_tlb_refill tries the
-       verified window map first when this check misses, so the TLB-hit path
-       is byte-for-byte what a build without fastmem emits. See mmu.c. */
+    /* HV_FASTMEM emits nothing on the hot path. The software-TLB check below
+       is primary: in a real guest almost every access hits it, and a window
+       check in front of it was a per-access tax (the device log showed
+       sites=3331 with no walk to save). The fastmem check is emitted out of
+       line, in front of this check's miss handler (see emit_ool), so a TLB
+       hit executes exactly the code a build without fastmem emits. */
     if (!role) {
     uint32_t tlb = put_tlb_slot(e, T, addr, el_idx);
     put(e, LDR_X(U, T, tlb + (op.store ? 8 : 0)));
@@ -1100,13 +1106,21 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
     int can_refill = !vec_kind && !rmw && op.mode != HV_ADDR_PRE && op.mode != HV_ADDR_POST && op.bytes <= 64 && !e->slow_mem;
     /* hv_tlb_refill's flags: bit 9 set (so never 0), bit 0 write, bits 2..1 the table, 8..3 bytes - 1 */
     uint32_t rflags = can_refill ? 1u << 9 | (uint32_t)(op.store ? 1 : 0) | (uint32_t)el_idx << 1 | (op.bytes - 1) << 3 : 0;
+    /* HV_FASTMEM: on a TLB miss, try the verified window map before the C
+       helper. This lives in the out-of-line (cold) part, so an access that
+       hits the TLB still runs exactly the code it would with fastmem off. */
+    int fm_cold = !role && can_refill && hv_fastmem_emit() &&
+                  op.kind == HV_MEM_SINGLE && !op.vec && !op.align && !op.unpriv &&
+                  op.bytes <= 8 && el_idx != 2;
     put_ool(e, (Ool){.kind = OOL_SLOW, .pc = pc, .insn = insn, .nrestore = 3, .restore = {A, T, U},
                      /* The exact recheck for a page's last 15 bytes costs 6 words in every access's slow path (on by default,
                         see machine.c); with HV_RECHECK=0 such an access takes the refill, which sends it to the helper. */
                      .recheck = hv_knob[HV_K_RECHECK] && !(op.align && op.bytes > 1) && op.bytes <= HV_TLB_ADJ + 1, .addr = (uint8_t)addr,
                      .t = (uint8_t)T, .u = (uint8_t)U, .bytes = (uint8_t)op.bytes,
-                     .tag_off = tlb + (op.store ? 8 : 0), .retry = retry, .rflags = rflags});
+                     .tag_off = tlb + (op.store ? 8 : 0), .retry = retry, .rflags = rflags,
+                     .fm_cold = (uint8_t)fm_cold});
     slow = e->nool - 1;
+    if (fm_cold) hv_fastmem_cold_sites++;
     put(e, LDR_X(U, T, tlb + 24));
     }
     /* Single loads and stores take [addr, addend] directly; the rest want the host address in A. */
@@ -1122,7 +1136,11 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
         }
     }
 
-    /* Stand-ins for x18/x28 operands: Rt (or Rs for RMW) in T, the other in U. */
+    /* Stand-ins for x18/x28 operands: Rt (or Rs for RMW) in T, the other in U.
+       A cold fastmem hit jumps here with U already holding the addend; for the
+       shapes it serves (plain scalar, no RMW/pair) these stand-ins only ever
+       write T, so U survives. */
+    if (slow != ~0u) e->ool[slow].op_at = e->n;
     int rt = op.rt, rt2 = op.rt2, rs = op.rs;
     int rt_stolen = !op.vec && is_stolen(op.rt);
     int rt2_stolen = pair && !op.vec && is_stolen(op.rt2);
@@ -1801,6 +1819,41 @@ static void emit_ool(Emit *e) {
             put(e, B_OP);
             plink(e, e->n - 1, 1, e->grp[o->pc].copy_at, 0);
             continue;
+        }
+        if (refill && o->fm_cold) {
+            /* A TLB miss whose granule the window map has verified needs no
+               helper call at all: compute host = addr + addend and go straight
+               to the memory instruction. Every failure falls through to the
+               ordinary refill below. T and U are scratch here (not yet
+               unspilled); addr is left intact. */
+            int V = o->addr, P = o->t, Q = o->u;
+            int el = ((o->rflags >> 1) & 3) ? HV_FASTMEM_EL1 : HV_FASTMEM_EL0;
+            uint32_t fails[8];
+            int nf = 0;
+            put(e, LDR_X(P, 28, HV_CPU_FM_ACTIVE + 8 * el));
+            fails[nf++] = e->n; put(e, CBZ_X(P));                 /* no fast granule */
+            put(e, UBFM_X(P, V, HV_TLB_PAGE_BITS, 63));           /* the address's granule */
+            put(e, LDR_X(Q, 28, HV_CPU_FM_G14 + 8 * el));         /* the window's first granule */
+            put(e, SUB_X(P, P, Q));
+            put(e, UBFM_X(Q, P, 16, 63));                         /* inside the 1 GB window? */
+            fails[nf++] = e->n; put(e, CBNZ_X(Q));
+            put(e, LDR_X(Q, 28, HV_CPU_FM_MAP + 8 * el));         /* the map */
+            put(e, 0x38606800u | (uint32_t)P << 16 | (uint32_t)Q << 5 | (uint32_t)Q); /* ldrb wQ, [xQ, xP] */
+            put(e, AND_MASK3_X(P, Q));                            /* the state */
+            fails[nf++] = e->n; put(e, CBZ_X(P));                 /* not verified */
+            if (o->rflags & 1) {                                  /* a store needs bit 1 */
+                put(e, AND_MASK2_X(P, Q));
+                fails[nf++] = e->n; put(e, CBZ_X(P));
+            }
+            put(e, UBFM_X(P, V, 0, 13));                          /* the byte's offset in the granule */
+            put_add_imm(e, P, P, (int64_t)o->bytes - 1);
+            put(e, UBFM_X(P, P, 14, 63));                         /* did it cross a granule? */
+            fails[nf++] = e->n; put(e, CBNZ_X(P));
+            put(e, LDR_X(Q, 28, HV_CPU_FM_ADDEND + 8 * el));      /* Q = U: host = addr + U */
+            uint32_t hit = e->n; put(e, B_OP);
+            plink(e, hit, 1, o->op_at, 0);
+            for (int k = 0; k < nf; k++)                          /* failures land on the refill */
+                patch_branch(&e->w[fails[k]], (int64_t)e->n - fails[k]);
         }
         if (refill) {
             /* A TLB miss: hv_helper_thunk tries the light refill first (x7 = the
