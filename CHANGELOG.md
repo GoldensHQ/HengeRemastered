@@ -53,19 +53,23 @@ Every change keeps its original author in the git history.
   against 338 thousand TLB misses a second), so the checks were code for
   nothing. The C side (`hv_tlb_refill`) still serves the same window from the
   same map, so a miss on a verified granule still skips the page walk; only
-  the helper call is back. Where the window covers everything (the
-  `tests/test_fastmem` shapes) the check is worth 3.6x, so the default stays
-  on and the device is the place to turn it off.
+  the helper call is back. Measured on the device: 20.5 host words a guest
+  instruction with the check, 15.9 without -- a fifth of the code, and a fifth
+  longer before the 1.5 GB region fills and the guest starts translating
+  again. Where the window covers everything (the `tests/test_fastmem` shapes)
+  the check is worth 3.6x, so the engine's own default stays on.
 - The app has a switch for it (Settings > Performance > "Window check in the
-  JIT code"), so the A/B needs no file and no rebuild: it applies the next
-  time a Mac starts.
+  JIT code"), off by default now, so the A/B needs no file and no rebuild: it
+  applies the next time a Mac starts.
 - The branch cache's salt is per address space, so its entries for the shared
   region (the dyld shared cache) are thrown away on every process switch and
   made again: 172K of the 180K light fills a second are there. One salt for
   the whole region would serve them all, but only if the guest maps the region
   the same way in every process. The pages of the region are watched as they
   are filled now, and the stats say how often two address spaces mapped the
-  same page to the same physical page, or to another one.
+  same page to the same physical page, or to another one: on the device 13% of
+  the cross-process observations found another one, so the region is *not* the
+  same everywhere and the idea is off the table.
 
 ### The screen is a Magic Trackpad 2
 - The session's trackpad is no longer a relative mouse: the engine presents it to the Mac as

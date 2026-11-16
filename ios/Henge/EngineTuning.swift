@@ -130,12 +130,15 @@ enum EngineTuning {
         /* HV_FASTMEM_JIT: the translator's out-of-line window check (about
            twenty words in every memory access's slow path). The C side serves
            the same window without it, so turning it off keeps the walks away
-           and makes the code a third smaller. Written out explicitly ("1" or
+           and makes the code a fifth smaller. Written out explicitly ("1" or
            "0"), like HV_FASTMEM: the engine's default is on, and a value left
            in the process's environment from an earlier Mac start would
-           otherwise keep it off (apply() only sets what it has).
+           otherwise keep it off (apply() only sets what it has). The switch's
+           default is off: the check was a fifth of the code and the window it
+           serves covered a region the guest hardly used (the device log:
+           20.5 host words a guest instruction with the check, 15.9 without).
            Documents/henge-env.txt (read below) still wins. */
-        env["HV_FASTMEM_JIT"] = (d.object(forKey: fastmemJitKey) as? Bool ?? true) ? "1" : "0"
+        env["HV_FASTMEM_JIT"] = (d.object(forKey: fastmemJitKey) as? Bool ?? false) ? "1" : "0"
         /* Off has to be set explicitly: the engine's own default is now 1, so
            merely unsetting the variable would leave this on. And on has to
            unset it: the variable stays in the process's environment from the

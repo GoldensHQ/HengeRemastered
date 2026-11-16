@@ -120,15 +120,30 @@ So the biggest piece is the **window check**: twenty words in the cold part of
 *every* memory access, and it can only ever serve the accesses inside the
 fastmem window (1 GB, verified at run time). On the iPad that window sat over
 a region the guest hardly used -- a few thousand fills in a whole run against
-338 thousand TLB misses a second -- so the checks were code for nothing, and
-the code cache filled a third faster than it had to.
+338 thousand TLB misses a second -- so the checks were code for nothing.
+
+Measured across two device runs of the same guest (the log of 2026-11-15 with
+the check in the code, the log of 2026-11-16 with it left out):
+
+| | check in the code | check left out |
+|---|---|---|
+| host words a guest instruction | 20.5 | 15.9 |
+| the out-of-line part of the code | 61% | 53% |
+| the window check's share of the out-of-line part | (3331 sites) | 0% |
+
+So the check was a fifth of the code, and a fifth of the code is a fifth
+longer before the 1.5 GB region fills, which is what makes the guest
+translate again (the run without it reached its first full flush at 75 s, the
+run with it at 40 s -- different sessions, so the times are indicative, the
+code sizes are not).
 
 The C side serves the same window without the check (`hv_tlb_refill` fills the
 TLB entry from the same map, so a miss on a verified granule still skips the
 walk), so the check only saves a helper call. `HV_FASTMEM_JIT=0` leaves it out
-of the translated code; where the window covers everything (the
-`tests/test_fastmem` shapes) the check is worth 3.6x, so the default stays on
-and the device is where to turn it off.
+of the translated code, and the app's switch (Settings > Performance) now has
+it off by default; where the window covers everything (the
+`tests/test_fastmem` shapes) the check is worth 3.6x, so the engine's own
+default stays on.
 
 The stats now say what fills the cold part, so this is measured rather than
 counted by hand:
@@ -136,6 +151,9 @@ counted by hand:
 ```
 out-of-line words: exits N%, memory N%, syscalls N%, sysregs N%, group copies N%, group stubs N%, window checks N% (N K/s of N K/s)
 ```
+
+On the device: exits 15%, memory 85% -- the memory slow path (the exact
+recheck and the refill, about 23 words a miss) is the piece to attack next.
 
 ## The shared region and the branch cache's salt
 
@@ -147,12 +165,23 @@ One salt for the whole region would serve them all -- but only if the guest
 maps the region the same way in every process, or a cached target would be
 another process's code.
 
-The pages of the region are watched as they are filled now, and the stats say
-how often two address spaces mapped the same page to the same physical page,
-and how often to another one. If the answer is "always the same", the change
-is worth making: the salt would be chosen by the target's address instead of
-the process's, which costs a range check in the indirect branch's lookup (the
-one place where the hot code would grow).
+**It does not.** The pages of the region are watched as they are filled, and
+the stats say how often two address spaces mapped the same page to the same
+physical page, and how often to another one (the device log of 2026-11-16):
+
+```
+shared region mapped by two address spaces: same physical page 51130/s, another one 7710/s (of 155188/s fills)
+```
+
+So 13% of the cross-process observations of a shared-region page found a
+different physical page, and the idea is off the table: a stable salt would
+hand one process another's code. (The measurement is at the TLB's 16 KB
+granule, so it also catches the granules that straddle the end of the shared
+cache; that is enough to say no.)
+
+What the region can use is what it already uses: the block cache and the front
+cache in front of it are keyed by the address and the physical page, so they
+follow the mapping wherever it goes.
 
 ## What the device log says (iPad16,2, iPadOS 27.0.1, 2026-11-15)
 
