@@ -1,0 +1,11 @@
+# The Linux build executes these scripts directly, so they must keep LF line
+# endings: a CRLF shebang is "bad interpreter" to the kernel. The rest of the
+# repo carries CRLF, and build-engine.sh copies the two zsh scripts
+# CR-stripped into build/xtool/ before running them.
+tools/xtool/** text eol=lf
+tl/shim/tools/hk_symbols.sh text eol=lf
+
+# Read by the SwiftPM manifest parser and by xtool.
+ios/Package.swift text eol=lf
+ios/xtool.yml text eol=lf
+ios/xtool-build/Info.plist text eol=lf

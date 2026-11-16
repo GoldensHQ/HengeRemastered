@@ -3,3 +3,13 @@ build/
 .workbuddy/
 # Another project's checkout, read for reference (docs/crate-port.md):
 crate/
+# xtool (Linux) build: SwiftPM cache, BSP config, staging and the app bundle
+# output (ios/xtool/ is where xtool puts Henge.app and .xtool-tmp), the
+# generated -ObjC carrier and the merged engine archive.
+ios/.build/
+ios/.bsp/
+ios/xtool/
+ios/xtool-src/
+ios/xtool-glue/
+ios/xtool-build/linkopts.c
+ios/xtool-build/HengeEngine.xcframework/

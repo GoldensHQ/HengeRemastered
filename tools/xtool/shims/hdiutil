@@ -1,0 +1,5 @@
+#!/bin/sh
+# tl-samples.dmg needs hdiutil (create HFS+ UDZO). The xtool build skips
+# tl-samples.dmg; see tools/xtool/README.md.
+echo "hdiutil: not available on Linux; skipped" >&2
+exit 1

@@ -1,0 +1,5 @@
+#!/bin/sh
+# xcodegen is a no-op on Linux. ios/scripts/build_deps.sh's need_tools() check
+# wants xcodegen on PATH, but the C dependencies it builds never invoke it —
+# only the StikJIT stage does, and the xtool build replaces that stage.
+exit 0

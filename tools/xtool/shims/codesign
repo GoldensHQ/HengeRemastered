@@ -1,0 +1,6 @@
+#!/bin/sh
+# codesign is a no-op on Linux. make's henge-agent / tl-samples targets
+# codesign the Mac binaries they produce; the payload Henge ships inside its
+# app is not signed at build time (the guest signs nothing, iOS signing is
+# xtool's).
+exit 0

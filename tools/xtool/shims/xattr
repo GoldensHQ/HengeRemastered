@@ -1,0 +1,4 @@
+#!/bin/sh
+# xattr is a no-op on Linux, for the same reason as codesign: the Mac binaries
+# the Makefile signs and clears extended attributes on are not built here.
+exit 0

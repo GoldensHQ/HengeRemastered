@@ -1,0 +1,54 @@
+#!/bin/sh
+# clang++ twin of clang-darwin (see that file for the full story: --ld-path
+# for the Mach-O link, -platform_version/-arch that the toolset ld64.lld
+# requires and the clang driver does not forward, -Qunused-arguments because
+# meson's checks run with -Werror=unused-command-line-argument).
+set -e
+SWIFT_BIN="${XTOOL_SHIM_SWIFT_BIN:-$HOME/.local/share/swiftly/bin}"
+BUNDLE="${XTOOL_SDK_BUNDLE:-$HOME/.swiftpm/swift-sdks/darwin.artifactbundle}"
+LD64="${XTOOL_SHIM_LD64:-$BUNDLE/toolset/bin/orig/ld64.lld}"
+IOS_SDK="${XTOOL_IOS_SDK:-$BUNDLE/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk}"
+
+# A default target when the caller supplies none (see clang-darwin).
+if ! printf '%s\n' "$@" | grep -q -e '-target' -e '--target='; then
+    set -- "$@" --target=${XTOOL_DEFAULT_TARGET:-arm64-apple-ios17.0}
+fi
+
+sdk_version() {
+    if [ -z "${XTOOL_SDK_VERSION:-}" ]; then
+        XTOOL_SDK_VERSION="$(python3 -c "
+import plistlib
+print(plistlib.load(open('$IOS_SDK/SDKSettings.plist','rb'))['Version'])" 2>/dev/null || echo 27.2)"
+        export XTOOL_SDK_VERSION
+    fi
+    echo "$XTOOL_SDK_VERSION"
+}
+
+compiling=0
+target=""
+for a in "$@"; do
+    case "$a" in
+        -c|-S|-E|-M) compiling=1 ;;
+        -target) tnext=1 ;;
+        --target=*) target="${a#--target=}" ;;
+        -miphoneos-version-min=*) minos="${a#-miphoneos-version-min=}" ;;
+        -mmacosx-version-min=*) minos="${a#-mmacosx-version-min=}" ;;
+        *) [ "${tnext:-0}" = 1 ] && { target="$a"; tnext=0; } ;;
+    esac
+done
+
+pre="--ld-path=$LD64 -Qunused-arguments"
+if [ $compiling = 0 ] && [ -n "$target" ]; then
+    case "$target" in
+        *-apple-ios*)
+            minos="${minos:-${target#*-apple-ios}}"; minos="${minos:-17.0}"
+            pre="$pre -Wl,-platform_version,iOS,${minos},$(sdk_version) -Wl,-arch,arm64"
+            ;;
+        *-apple-macos*)
+            minos="${minos:-${target#*-apple-macos}}"; minos="${minos:-14.0}"
+            pre="$pre -Wl,-platform_version,macOS,${minos},$(sdk_version) -Wl,-arch,arm64"
+            ;;
+    esac
+fi
+
+exec "$SWIFT_BIN/clang++" $pre "$@"

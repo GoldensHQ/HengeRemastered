@@ -1,0 +1,8 @@
+#!/bin/sh
+# sysctl shim: Henge's ios/scripts/build_deps.sh reads the CPU count with
+# `sysctl -n hw.ncpu`, which is a macOS syscall name. Map it to nproc(1) and
+# pass anything else through to the real sysctl.
+if [ "$1" = "-n" ] && [ "$2" = "hw.ncpu" ]; then
+    exec nproc
+fi
+exec /usr/sbin/sysctl "$@"

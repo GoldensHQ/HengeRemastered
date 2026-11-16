@@ -1,0 +1,216 @@
+#!/bin/sh
+# xcrun shim for building Henge's iOS engine on Linux with the Darwin Swift SDK.
+#
+# The Makefile (make ios-lib), tools/build_ios_restore.sh and
+# ios/scripts/build_deps.sh all hardcode `xcrun --sdk <name> clang|libtool|ar ...`.
+# This shim maps those invocations onto the Swiftly toolchain's clang +
+# llvm-binutils against the iPhoneOS SDK that `xtool sdk install` provides, so
+# the existing build files run unmodified.
+#
+# Supported forms (all used by Henge's build files):
+#   xcrun --sdk iphoneos --show-sdk-path
+#   xcrun --sdk iphoneos --find clang
+#   xcrun --sdk iphoneos clang -arch arm64 ...        # passthrough
+#   xcrun --sdk iphoneos libtool -static -o OUT objs  # -> llvm-ar
+#   xcrun --find clang
+#
+# Place this directory on PATH ahead of everything else (see env.sh).
+
+set -e
+
+SWIFT_BIN="${XTOOL_SHIM_SWIFT_BIN:-$HOME/.local/share/swiftly/bin}"
+case "$0" in
+    */*) SHIMS="${0%/*}" ;;
+    *) SHIMS="$(command -v "$0" 2>/dev/null || echo .)"; SHIMS="${SHIMS%/*}" ;;
+esac
+SHIMS="$(CDPATH= cd -P "$SHIMS" && pwd -P)"
+BUNDLE="${XTOOL_SDK_BUNDLE:-$HOME/.swiftpm/swift-sdks/darwin.artifactbundle}"
+PLATS="$BUNDLE/Xcode.app/Contents/Developer/Platforms"
+# xtool ships a Linux-native ld64.lld (full Mach-O linker, TAPI support) next
+# to the SDK. Swiftly's own ld64.lld only supports the platforms Swift uses.
+LD64="${XTOOL_SHIM_LD64:-$BUNDLE/toolset/bin/orig/ld64.lld}"
+
+die() { echo "xcrun shim: $*" >&2; exit 1; }
+
+sdk_path() {
+    case "$1" in
+        iphoneos)        echo "$PLATS/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk" ;;
+        iphonesimulator) echo "$PLATS/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk" ;;
+        macosx)          echo "$PLATS/MacOSX.platform/Developer/SDKs/MacOSX.sdk" ;;
+        *) die "unknown SDK '$1'" ;;
+    esac
+}
+
+tool_path() {
+    case "$1" in
+        clang)   echo "$SHIMS/clang-darwin" ;;
+        clang++) echo "$SHIMS/clang++-darwin" ;;
+        ar)      echo "$SWIFT_BIN/llvm-ar" ;;
+        nm)      echo "$SWIFT_BIN/llvm-nm" ;;
+        ranlib)  echo "$SWIFT_BIN/llvm-ranlib" ;;
+        strip)   echo "/usr/bin/strip" ;;
+        libtool) echo "$0" ;;
+        *) die "--find '$1' not mapped" ;;
+    esac
+}
+
+# libtool -static [-no_warning_for_no_symbols] -o OUT inputs...
+# -> llvm-ar rcs OUT inputs, with duplicate basenames renamed so llvm-ar
+#    keeps every member the way BSD libtool does. Archives given as inputs
+#    are flattened: BSD libtool merges their members, llvm-ar would nest
+#    them, so each archive input is extracted into the staging dir first.
+run_libtool() {
+    out=""
+    prev=""
+    objs=""
+    for a in "$@"; do
+        if [ "$prev" = "-o" ]; then out="$a"; prev=""; continue; fi
+        prev=""
+        case "$a" in
+            -static|-no_warning_for_no_symbols|-quiet|-dynamic) continue ;;
+            -o) prev="-o"; continue ;;
+            -o*) out="${a#-o}"; continue ;;
+        esac
+        objs="$objs $a"
+    done
+    [ -n "$out" ] || die "libtool missing -o"
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    # Stage 1: objects in flat, archive inputs into subdirs (extracted next).
+    n=0
+    i=0
+    archives=""
+    for f in $objs; do
+        [ -f "$f" ] || die "libtool input '$f' missing"
+        case "$(head -c 8 "$f")" in
+            '!<arch>'*)
+                i=$((i + 1))
+                mkdir "$tmp/a$i"
+                archives="$archives $(readlink -f "$f")"
+                ;;
+            *)
+                base="$(basename "$f")"
+                if [ -e "$tmp/$base" ]; then
+                    n=$((n + 1))
+                    base="${base%.*}.dup$n.${base##*.}"
+                fi
+                cp "$f" "$tmp/$base"
+                ;;
+        esac
+    done
+    # Stage 2: flatten archive inputs into members (dedup names again).
+    a=0
+    for arc in $archives; do
+        a=$((a + 1))
+        ( cd "$tmp/a$a" && "$SWIFT_BIN/llvm-ar" x "$arc" )
+        for f in "$tmp/a$a"/*; do
+            [ -f "$f" ] || continue
+            base="$(basename "$f")"
+            if [ -e "$tmp/$base" ]; then
+                n=$((n + 1))
+                base="${base%.*}.dup$n.${base##*.}"
+            fi
+            mv "$f" "$tmp/$base"
+        done
+    done
+    # llvm-ar rcs UPDATES an existing archive (keeping old members); BSD
+    # libtool replaces the file wholesale. Match libtool: start fresh.
+    rm -f "$out"
+    members=""
+    for f in $(find "$tmp" -maxdepth 1 -type f | sort); do
+        members="$members $f"
+    done
+    [ -n "$members" ] || die "libtool produced no members"
+    # shellcheck disable=SC2086
+    exec "$SWIFT_BIN/llvm-ar" rcs "$out" $members
+}
+
+# Linux clang has no darwin default target, while every `xcrun ... clang`
+# call site in Henge's build files assumes one (macOS clang). Inject
+# --target/-isysroot unless the caller already provides them. The toolset's
+# ld64.lld wants explicit -platform_version/-arch, which the clang driver does
+# not forward here, so add those for link steps.
+sdk_version() {
+    if [ -z "${XTOOL_SDK_VERSION:-}" ]; then
+        XTOOL_SDK_VERSION="$(python3 -c "
+import plistlib
+print(plistlib.load(open('$(sdk_path "${SDK_NAME:-iphoneos}")/SDKSettings.plist','rb'))['Version'])" 2>/dev/null || echo 27.2)"
+        export XTOOL_SDK_VERSION
+    fi
+    echo "$XTOOL_SDK_VERSION"
+}
+
+clang_run() {
+    pre=""
+    linking=1
+    for a in "$@"; do
+        case "$a" in
+            -c|-S|-E|-M) linking=0 ;;
+        esac
+    done
+    case " $* " in
+        *" -target "*|*" --target "*) ;;
+        *)
+            ver=""
+            for a in "$@"; do
+                case "$a" in
+                    -miphoneos-version-min=*) ver="${a#-miphoneos-version-min=}" ;;
+                    -miphonesimulator-version-min=*) ver="${a#-miphonesimulator-version-min=}" ;;
+                    -mmacosx-version-min=*) ver="${a#-mmacosx-version-min=}" ;;
+                esac
+            done
+            case "${SDK_NAME:-iphoneos}" in
+                macosx)          triple="arm64-apple-macos${ver:-14.0}"; plat="macOS" ;;
+                iphonesimulator) triple="arm64-apple-ios${ver:-17.0}-simulator"; plat="iOS" ;;
+                *)               triple="arm64-apple-ios${ver:-17.0}"; plat="iOS" ;;
+            esac
+            pre="--target=$triple --ld-path=$LD64 -Qunused-arguments"
+            case " $* " in
+                *" -isysroot "*|*" -sysroot "*) ;;
+                *) pre="$pre -isysroot $(sdk_path "${SDK_NAME:-iphoneos}")" ;;
+            esac
+            if [ "$linking" = 1 ]; then
+                sdkver="$(sdk_version)"
+                pre="$pre -Wl,-platform_version,$plat,${ver:-17.0},$sdkver -Wl,-arch,arm64"
+            fi
+            ;;
+    esac
+    exec "$SWIFT_BIN/clang" $pre "$@"
+}
+
+SDK_NAME=""
+TOOL=""
+mode=""
+
+# Parse the leading options Henge's build files use.
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --sdk)      SDK_NAME="$2"; shift 2 ;;
+        --find)     TOOL="$2"; mode="find"; shift 2; break ;;
+        --show-sdk-path) mode="sdkpath"; shift; break ;;
+        --sdk-path) mode="sdkpath"; shift; break ;;
+        *)          TOOL="$1"; mode="run"; shift; break ;;
+    esac
+done
+
+[ -n "$TOOL" ] || TOOL=""
+
+case "$mode" in
+    sdkpath)
+        sdk_path "${SDK_NAME:-iphoneos}"
+        ;;
+    find)
+        tool_path "$TOOL"
+        ;;
+    run)
+        case "$TOOL" in
+            libtool) run_libtool "$@" ;;
+            clang) clang_run "$@" ;;
+            clang++) clang_run "$@" ;;
+            *) exec "$(tool_path "$TOOL")" "$@" ;;
+        esac
+        ;;
+    *)
+        die "unsupported invocation: $*"
+        ;;
+esac

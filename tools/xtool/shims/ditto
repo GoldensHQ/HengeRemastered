@@ -1,0 +1,3 @@
+#!/bin/sh
+# ditto SRC DST — used for staged frameworks. cp -R preserves enough.
+exec cp -R "$@"
