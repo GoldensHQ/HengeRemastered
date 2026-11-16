@@ -30,6 +30,16 @@ static inline uint64_t hv_exec_key(uint64_t page_va, int64_t addend) {
     return page_va ^ ((uint64_t)addend >> 20 | (uint64_t)addend << 44);
 }
 
+/* One entry of the walk cache (see mmu.c): the descriptor one level above the
+   pages, for one region of the address space. */
+typedef struct HvWalkCache {
+    uint64_t key;    /* the region's identity: the shift, the half and the index (0 = empty) */
+    uint64_t region; /* the VA range it covers, so a TLBI that reaches it finds it */
+    uint64_t root;   /* the root table it was read under (TTBR) */
+    uint64_t desc;   /* the descriptor itself */
+    uint64_t attrs;  /* the AP/PXN/UXN the levels above it had accumulated */
+} HvWalkCache;
+
 #define HV_TLB_PAGE_BITS 14
 #define HV_TLB_ADJ 15
 #define HV_TLB_INVALID 0x8080808080808080ull /* what memset(0x80) leaves */
@@ -188,6 +198,14 @@ typedef struct HvCpu {
     _Atomic int halted;      /* HvHaltReason; published across CPU and UI threads */
     int off;                 /* PSCI: powered off (a secondary not started yet, or CPU_OFF) until CPU_ON */
     int parked_off;          /* off, and its thread is waiting (so CPU_ON may reset it) */
+    /* The walk cache (see mmu.c): the descriptor one level above the pages, for
+       the regions walked last, so a walk reads one descriptor instead of four.
+       Only the C code touches this. 256 entries (10 KB a CPU) so that the
+       regions a guest walks in do not collide: the device's log showed 14-17%
+       misses with 64, more than its 10K invalidations a second can explain. */
+#define HV_WALK_CACHE 256
+    HvWalkCache walk_cache[HV_WALK_CACHE];
+    uint32_t walk_shift;  /* the level the cache keeps (the granule's shift), 0: unused */
 } HvCpu;
 
 #define HV_CPU_X(n)        ((n) * 8)

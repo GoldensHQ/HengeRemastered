@@ -21,6 +21,19 @@ Every change keeps its original author in the git history.
   no longer clones Husk. Build products stay in `build/ios-deps/` and
   `ios/deps/`, both gitignored.
 
+### The walk cache
+- `core/mmu.c` now keeps the page-table descriptor one level above the pages for
+  the regions walked last (crate's walk cache), so a walk reads one descriptor
+  instead of four. The walk-heavy shapes of `tests/test_fastmem` (every access a
+  new page, 16.7M walks) got 20-26% faster on the Mac; the shapes that do not
+  walk are unchanged. `HV_WALK_CACHE=0` turns it off, and the stats line says
+  how many walks the cache served. It also has to serve a three-level walk:
+  macOS gives the user half 39 bits, and the first device run (whose stats said
+  `walk cache 0/s (0% hit)`) had a cache written for four levels only. With
+  that fixed it served a million walks a second on the iPad at 83-90% hits.
+- `docs/crate-port.md` says what crate's translator does that Henge's does not,
+  what Henge already has, and what each remaining piece would cost.
+
 ### The screen is a Magic Trackpad 2
 - The session's trackpad is no longer a relative mouse: the engine presents it to the Mac as
   a Magic Trackpad 2 (Apple's vendor multitouch format) on the xHCI USB bus, so the guest's

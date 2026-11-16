@@ -1,0 +1,185 @@
+# Porting crate's translator optimizations
+
+`crate` (https://github.com/oneamendez/crate) is an arm64-to-arm64 translator in
+Rust that runs a guest faster than QEMU's TCG (its README: 24.5 s against 130.5 s
+for a whole benchmark pass). Its translator (`crates/crate-jit`) is worth reading
+for the ways it makes the same job cheaper than Henge's (`core/translate.c`).
+
+This is what a port looks like: what crate does, what Henge already has, what is
+left, and what each piece left would cost. The numbers in crate's column are
+crate's own measurements (`crates/crate-jit`, `docs/DESIGN.md`, `docs/PLAN.md`),
+not estimates of what Henge would gain.
+
+## What crate does that Henge does not
+
+| crate's technique | crate's number | in Henge | where in Henge |
+|---|---|---|---|
+| The walk cache: the descriptor one level above the pages is kept for the regions walked last, so a walk reads one descriptor instead of four | refills were 15% of a compile's time | **ported** (see below) | `core/mmu.c` (`hv_mmu_walk`, `walk_cache_*`) |
+| A block is translated once per *physical* page, so a library is translated once however each process maps it; the guest's addresses are computed at run time from the page's base | a spawned process does not retranslate the C library | no | the block's key holds the guest VA (`core/machine.h` `hv_block_hash`) and every PC-relative value is compiled in (`core/translate.c` `translate_pcrel`, `put_lit`) |
+| A call does not end the block: the code after the call is translated with it, as an entry of its own, and a return jumps straight into it | a return was 38% of a compile's lookups | no | `core/translate.c` `put_call` ends the block; the return goes through the dispatcher |
+| The guest's registers live in the host's registers of the same number, and the host's stack pointer points into the state block, so a table is one `SUB` away and a spill is one `STP` | 3.6% fewer instructions at translation time | no (Henge's x28 is the state pointer, and the guest's SP is the host's SP, which is the better trade) | `core/cpu.h`, `core/translate.c` `put_tlb_slot` |
+| The software TLB is four 16-byte entries (tag and delta) per page, so the tag and the address come in one load | one load instead of two per access | no (Henge's entry is 32 bytes: read tag, write tag, exec tag, addend) | `core/cpu.h` `HvTlbEntry`, `core/translate.c` `translate_mem` |
+| The indirect-branch lookup lives in a stub that the site branches to, in 32 copies, so each copy's indirect branch is predicted from the few sites that share it | a cold start of node took 8% fewer cycles, a warm one 13% | partly: Henge looks the target up inline at each site, so every site has an indirect branch of its own (better prediction, more code) | `core/translate.c` `put_ijc_jump`, `host/enter.S` `hv_xjump_thunk` |
+| A cross-page direct branch is chained behind a guard whose key is the target's address xor'd with the address space's number | gcc -O2: 8% fewer cycles | yes, with a different key: Henge compares the target page's mapping (`exec_key`) | `core/translate.c` `cross_addend`, `core/cpu.h` `hv_exec_key` |
+| The TLB's invalidation touches the entries that may hold the address, not every entry | a boot's 140 thousand invalidations had been most of its work | yes: Henge keeps a log of the slots it filled | `core/mmu.c` `hv_tlb_flush*`, `core/cpu.h` `user_fills` |
+| System registers that are plain state are read inline (the kernel reads TCR_EL1 about a million times a CPU in a compile) | part of the translator's cost | yes | `core/translate.c` `translate_sysreg_inline` |
+| The code cache is 1 MB segments, hot code from the bottom and cold code from the top, and no padding after a block | 32 bytes of padding after each block made gcc 17-23% slower | yes | `core/translate.c` `chunk_take`, `HV_K1` |
+| The branch cache's entries are dropped by the page they belong to, and a page no CPU translated from needs no message | part of the shootdown cost | yes | `core/mmu.c` `hv_tlb_protect_code_page` |
+| The guest's memory is mapped by the host's MMU | would cut compute lines by 20-40%, but makes spawning 2-3x slower | Henge's fastmem window does the same job another way, and it measured better on macOS | `core/mmu.c` `fm_*`, `docs/fastmem.md` |
+
+## What crate does that Henge already does
+
+These are the ones a reader of crate's design would expect to find missing in
+Henge, and are not:
+
+- Registers in the same numbers as the host's (`core/cpu.h`: the guest's x0..x17,
+  x19..x27, x29 and x30 live in the host's registers of the same number).
+- Loads and stores that run at the host address with the delta as the register
+  offset (`core/translate.c` `translate_mem`: `LDR Wt, [A, U]`, U the addend).
+- Blocks that do not cross a page, chained to each other, with the hot part and
+  the cold part of a block in different places (`core/translate.c` `put_branch_exit`,
+  `chunk_take`).
+- A call the host's return stack predicts, and a return that finds its own
+  address in a table (`core/translate.c` `put_call`, `put_return`).
+- System registers read inline (`core/translate.c` `translate_sysreg_inline`).
+- The TLB's invalidation touching only the entries that may hold the address
+  (`core/mmu.c` `hv_tlb_flush_va_page`, `user_fills`).
+- 16 KB guest pages (`core/cpu.h` `HV_TLB_PAGE_BITS`).
+
+## Ported: the walk cache
+
+`core/mmu.c` keeps the descriptor one level above the pages (level 2 in a
+three- or four-level walk: the one whose entries cover 32 MB with 16 KB pages,
+the 2 MB one with 4 KB pages, which is crate's level 2) for the regions walked
+last. macOS gives the user half 39 bits, so its walk has three levels, and the
+first device run of this (with a cache written for four) never used it: the
+stats said `walk cache 0/s (0% hit)`.
+
+- Only table descriptors are kept, and the leaf is always read: the permissions
+  live there.
+- The key names the region exactly: its index, the half it is in, the level's
+  shift and the size of the address space.
+- The root table it was read under is part of the entry, so a process switch (a
+  new TTBR0) cannot hit another address space's descriptor.
+- A guest changes a page table by breaking a descriptor and invalidating the
+  mappings under it, so a TLBI that reaches a cached region drops it. A TLBI for
+  one page finds the entry in its own slot (`walk_cache_drop_va`), so the
+  tens of thousands of them a second macOS sends cost one comparison each.
+
+Measured on the Mac (2026-11-15), `tests/test_fastmem` with the fastmem window
+off (so every miss is a real walk), the two settings run alternately so a
+noisy machine cannot favour one (four rounds; the medians):
+
+| shape | cache off | cache on |
+|---|---|---|
+| `fm_stream` (every access a new page: 16.7M walks) | 121 ms | 89 ms (**-26%**) |
+| `fm_read` | 111 ms | 89 ms (**-20%**) |
+| `fm_write` | 237 ms | 229 ms (within the noise) |
+| `fm_mid`, `fm_hot` (few walks) | 1.66 / 0.88 ms | 1.62 / 0.88 ms (unchanged) |
+
+On a quiet machine the same runs gave -35% and -33% for the first two.
+
+`HV_WALK_CACHE=0` turns it off. On the phone the number of walks a macOS guest
+takes is far smaller (its TLB hits almost everything, and the fastmem window
+serves the misses it does take without a walk), so the gain there is smaller
+than the table above; what it costs there is one comparison per TLBI.
+
+On the iPad (iPadOS 27.0.1, the log of 2026-11-15 22:00) it works: the stats
+line says `walk cache 480K-1.15M/s (83-90% hit)`, so about a million walks a
+second are served from the cache instead of reading three descriptors each.
+The 14-17% misses are more than the guest's ten thousand invalidations a second
+can explain (each one drops one region), so they are mostly two regions landing
+in the same slot: the cache holds 256 entries now (10 KB a CPU), four times the
+64 it had when that log was taken.
+
+To measure it on the device, put `HV_WALK_CACHE=0` in the app's
+`Documents/henge-env.txt` and start the next Mac: the engine reads the knob
+when it starts, no rebuild needed.
+
+## What the device log says (iPad16,2, iPadOS 27.0.1, 2026-11-15)
+
+A run on the iPad (the app's own `--stats` dump) is worth more than any
+microbenchmark, because it says what the guest actually does:
+
+- **The code is 19.8-26.7 host words a guest instruction** (5.23 of them
+  inline; the rest is the cold part of the blocks: the slow paths, the literal
+  pool, the unpatched exits). crate's kernel code is 3.6. The 1.5 GB JIT region
+  fills in minutes, five times in the run, and every translation is dropped with
+  it: `again: va` climbs from 6% to 94%, and translating takes 5-17% of the
+  time. **This, not the walk, is what the device spends its time on.**
+  Per instruction, the inline words are: copy 40% x 1.0, pcrel 5% x 1.0,
+  branch 17% x 7.2, branch-reg 3% x 12.1, memory 32% x 9.9, pac 3% x 0.5.
+  So the two big ones are a memory access (9.9 words) and a branch (7.2) --
+  both places where crate's blocks are much thinner, and where crate's
+  "the fast paths can be turned off" switch is the tool to measure with.
+- **The TLB misses are mostly the kernel's**: `tlb misses K/s: el0 empty 34,
+  el0 conflict 9, el1 empty 170, el1 conflict 23`. Every miss is a walk, so
+  there are about 236 thousand walks a second, 193 thousand of them in the
+  kernel's half, whose root table does not move: exactly what the walk cache
+  is for.
+- **The walk cache needs the level, not the address size**: macOS gives the
+  user half 39 bits, so its walk has three levels (1, 2, 3) and not four, and
+  a cache written for four levels never engages (the device log's first run
+  said `walk cache 0/s (0% hit)`). The leaf is level 3 either way, so the level
+  to keep is level 2 in both.
+- **The slow memory path is mostly MMIO** (`slow mem causes K/s: mmio 164,
+  tlb miss 50, page end 22`): the guest talks to the devices 164 thousand times
+  a second, and a device access cannot be cached in the TLB (it has to run the
+  device's callback), so it is a walk and a helper call each time.
+- **Nine thousand process switches a second**, each saving and restoring the
+  TLB entries of the address space (`process switches: 9428/s saved, 8987/s
+  restored`), and 1021 stashes in use with room for 256 per CPU.
+- The branch cache is healthy: its misses are 9K/s (RET 4K/s, BR/BLR 5K/s)
+  against 238K fills a second, and 83% of the dispatcher entries are a chain
+  fill.
+
+## What is left, and what it would cost
+
+Ranked by what crate measured, against what it would take here.
+
+1. **The walk cache** — done.
+2. **The indirect-branch lookup out of the hot part.** Henge looks the target
+   up inline at each site (about twenty host words), crate branches to a shared
+   stub in 32 copies. The gain would be hot code size (Henge is at 16.9 host
+   words a guest instruction; crate is at 3.6 words) and better branch
+   prediction, at the cost of a jump. `HV_INLINE_XJUMP=0` already inlines the
+   lookup at every cross-page branch instead of sharing one thunk, which is the
+   other end of the same trade and can be A/B'd today.
+3. **The guest's addresses computed at run time, the block keyed by the physical
+   page.** The biggest single win for a guest that runs many processes (a
+   browser), and the most invasive: every PC-relative value (ADR, ADRP, literal
+   addresses, link values, branch targets, the PC an exit records) becomes an
+   offset from the page's base, and the dispatcher and the jump cache set that
+   base on the way in. `stats.retrans_va` says how much is lost today.
+4. **A call that does not end the block.** Every guest call costs a dispatcher
+   round trip; crate translates the code after the call with the call, and a
+   return jumps into it. Henge's return table already predicts the return, so
+   what is left is the dispatcher round trip.
+5. **The TLB's entries 16 bytes wide, the load and the store in separate tables,
+   and a table one `SUB` away.** One load instead of two per access, and two
+   instructions instead of three to find the entry. It costs memory (the tables
+   double) and touches the fill, the flush, the stash (the per-address-space
+   copies) and the fast path.
+6. **The guard key of a cross-page chain as the branch cache's tag** (crate's
+   `pc ^ context number`) instead of Henge's `exec_key`. Henge's key says
+   "the mapping is what it was", crate's says "the branch cache would still
+   find the block"; the second is the tighter predicate, and it needs the
+   branch cache's salts to change exactly when its entries do.
+
+## What cannot be ported
+
+crate's translator rests on two designs Henge does not share:
+
+- **The host's stack pointer points into the state block.** Every field is then
+  an immediate offset from SP, and a table can sit right below it, so the
+  index is one instruction. Henge's SP is the guest's SP (which saves the
+  translator a spill of SP on every access) and x28 is the state pointer, so
+  the tables cannot be one `SUB` away. Moving the state block under SP would
+  undo the guest-SP-as-host-SP choice.
+- **The Rust ownership of the translation buffers** (a `Spare` that is taken and
+  given back, which was a fifth of the time translation took). Henge's
+  thread-local `Emit` is the same idea in C.
+
+Neither is worth the churn: Henge's translator already has the shape crate's
+has, and the parts that differ are the parts crate's design made possible
+rather than the parts that made it fast.

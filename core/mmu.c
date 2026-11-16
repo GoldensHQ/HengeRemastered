@@ -50,6 +50,67 @@ static int read_desc(HvMachine *m, uint64_t pa, uint64_t *out) {
     return 0;
 }
 
+/* ---- the walk cache ----
+   crate's trick, brought over: the descriptor one level above the pages is kept
+   for the regions walked last, so a walk reads one descriptor instead of four
+   (crate: the refills were 15% of a compile's time, mostly the walks).
+
+   Only a four-level walk is cached (the usual 48-bit VA with 4 KB or 16 KB
+   pages), and only the level above the leaf: with 16 KB pages that is the one
+   whose entries cover 32 MB, with 4 KB pages the 2 MB one (crate's level 2).
+   Only table descriptors are kept, and the leaf is always read: the
+   permissions live there.
+
+   A guest changes a page table by breaking a descriptor and invalidating the
+   mappings under it, so a TLBI that reaches a cached region drops it. The root
+   table it was read under is part of the entry, so a process switch (a new
+   TTBR0) cannot hit another address space's descriptor. */
+#define WALK_CACHE_LEVEL 2
+
+static void walk_cache_clear(HvCpu *cpu) {
+    for (int i = 0; i < HV_WALK_CACHE; i++) cpu->walk_cache[i].key = 0;
+    cpu->walk_shift = 0;
+}
+
+/* Where a region's descriptor goes. The same function at both ends, so a TLBI can find the entry
+   that may cover its address without looking at the others. */
+static inline uint32_t walk_slot(uint64_t region_index, int hi) {
+    return (uint32_t)((region_index ^ (region_index >> 5) ^ (uint64_t)hi) & (HV_WALK_CACHE - 1));
+}
+
+/* Drop the descriptor of the region a TLBI names: the entry that can cover it is the one in its
+   slot. half: 0 user, 1 kernel, -1 both. */
+static void walk_cache_drop_va(HvCpu *cpu, uint64_t va, int half) {
+    uint32_t shift = cpu->walk_shift;
+    if (!shift) return;
+    int hi = (int)((va >> 55) & 1);
+    uint64_t region_index = (va & 0x00ffffffffffffffull) >> shift;
+    HvWalkCache *wc = &cpu->walk_cache[walk_slot(region_index, hi)];
+    if (!wc->key) return;
+    if (half >= 0 && (int)((wc->key >> 28) & 1) != half) return;
+    if (((wc->key >> 1) & 0x7ffffff) != region_index) return; /* another region took the slot */
+    wc->key = 0;
+}
+
+/* Drop the cached descriptors whose region the guest may have changed. half: 0 user, 1 kernel, -1 both. */
+static void walk_cache_drop(HvCpu *cpu, uint64_t va, uint64_t len, int half) {
+    uint64_t lo = va & 0x00ffffffffffffffull, hi = lo + len;
+    for (int i = 0; i < HV_WALK_CACHE; i++) {
+        HvWalkCache *wc = &cpu->walk_cache[i];
+        if (!wc->key) continue;
+        if (half >= 0 && (int)((wc->key >> 28) & 1) != half) continue;
+        uint64_t shift = (wc->key >> 29) & 0xff;
+        if (lo < wc->region + (1ull << shift) && hi > wc->region) wc->key = 0;
+    }
+}
+
+static void walk_cache_drop_half(HvCpu *cpu, int half) {
+    for (int i = 0; i < HV_WALK_CACHE; i++) {
+        HvWalkCache *wc = &cpu->walk_cache[i];
+        if (wc->key && (int)((wc->key >> 28) & 1) == half) wc->key = 0;
+    }
+}
+
 void hv_mmu_walk(HvCpu *cpu, uint64_t va, HvAccess acc, int el, HvWalk *out) {
     *out = (HvWalk){0};
     uint64_t sctlr = cpu->sctlr_el1;
@@ -89,6 +150,40 @@ void hv_mmu_walk(HvCpu *cpu, uint64_t va, HvAccess acc, int el, HvWalk *out) {
     uint64_t base = (hi ? cpu->ttbr1_el1 : cpu->ttbr0_el1) & OA_MASK & ~1ull;
     int ap_table = 0, pxn_table = 0, uxn_table = 0;
 
+    /* The walk cache (see above). Three levels (a 39-bit address space, which is
+       what macOS uses) or four (48-bit): the leaf is always level 3, so the
+       level to keep is level 2 in both. */
+    int use_cache = hv_knob[HV_K_WALKCACHE] && (levels == 3 || levels == 4);
+    uint64_t wc_key = 0, wc_root = 0, wc_region = 0;
+    uint32_t wc_slot = 0;
+    if (use_cache) {
+        int cshift = g + stride * (3 - WALK_CACHE_LEVEL);
+        /* The region the descriptor belongs to: the whole index at that level, not the bits of it
+           that fit the table, or two regions in different tables would share a key. */
+        uint64_t region_index = (va & 0x00ffffffffffffffull) >> cshift;
+        wc_root = base;
+        wc_region = (va & 0x00ffffffffffffffull) & ~((1ull << cshift) - 1);
+        /* The key names the region exactly: its index, the half it is in, the level's shift (the
+           granule) and the size of the address space (tsz: a different one walks a different way
+           down to the same index). */
+        wc_key = 1ull | ((region_index & 0x7ffffff) << 1) | ((uint64_t)hi << 28) |
+                 ((uint64_t)(cshift & 0xff) << 29) | ((uint64_t)(tsz & 63) << 37);
+        wc_slot = walk_slot(region_index, hi);
+        cpu->walk_shift = (uint32_t)cshift;
+        HvWalkCache *wc = &cpu->walk_cache[wc_slot];
+        if (wc->key == wc_key && wc->root == wc_root) {
+            /* The cached descriptor points at the table of pages: start there. */
+            if (cpu->m && cpu->m->stats_interval) cpu->m->stats.walk_cache_hits++;
+            base = wc->desc & OA_MASK & ~((1ull << g) - 1);
+            ap_table = wc->attrs & 3;
+            pxn_table = (wc->attrs >> 2) & 1;
+            uxn_table = (wc->attrs >> 3) & 1;
+            level = WALK_CACHE_LEVEL + 1; /* the leaf */
+        } else if (cpu->m && cpu->m->stats_interval) {
+            cpu->m->stats.walk_cache_misses++;
+        }
+    }
+
     for (;; level++) {
         int shift = g + stride * (3 - level);
         int idx_bits = level == 4 - levels ? inputsize - shift : stride;
@@ -104,12 +199,26 @@ void hv_mmu_walk(HvCpu *cpu, uint64_t va, HvAccess acc, int el, HvWalk *out) {
             return;
         }
         if (level < 3 && (desc & 2)) { /* table */
-            base = desc & OA_MASK & ~((1ull << g) - 1);
+            uint64_t nbase = desc & OA_MASK & ~((1ull << g) - 1);
+            uint64_t nap = ap_table, npx = pxn_table, nux = uxn_table;
             if (!hpd) {
-                pxn_table |= (desc >> 59) & 1;
-                uxn_table |= (desc >> 60) & 1;
-                ap_table |= (desc >> 61) & 3;
+                npx |= (desc >> 59) & 1;
+                nux |= (desc >> 60) & 1;
+                nap |= (desc >> 61) & 3;
             }
+            if (use_cache && level == WALK_CACHE_LEVEL) {
+                /* Remember it for the next walk in this region. */
+                HvWalkCache *wc = &cpu->walk_cache[wc_slot];
+                wc->key = wc_key;
+                wc->region = wc_region;
+                wc->root = wc_root;
+                wc->desc = desc;
+                wc->attrs = (nap & 3) | ((npx & 1) << 2) | ((nux & 1) << 3);
+            }
+            base = nbase;
+            ap_table = nap;
+            pxn_table = npx;
+            uxn_table = nux;
             continue;
         }
         if (level == 3 && !(desc & 2)) {
@@ -157,6 +266,7 @@ int hv_tlb_tmajor;
 
 void hv_tlb_flush(HvCpu *cpu) {
     FM_HOOK(fm_invalidate_all(0)); /* a full TLBI flushes translations, not the page tables */
+    walk_cache_clear(cpu); /* and the page tables they were read from may have changed */
     if (cpu->m) cpu->m->stats.tlb_flushes++;
     if (cpu->m) cpu->m->stats.reset_why[0]++;
     hv_ijc_reset(cpu, 0); /* mappings changed: branch targets cached by VA are no longer trusted */
@@ -326,6 +436,7 @@ void hv_ijc_reset(HvCpu *cpu, int kernel) {
    the kernel's TTBR1 entries stay. */
 void hv_tlb_flush_user(HvCpu *cpu) {
     FM_HOOK(fm_invalidate_all(1)); /* a whole-user flush: the user address space changed */
+    walk_cache_drop_half(cpu, 0); /* and the user's page tables with it */
     if (cpu->m) cpu->m->stats.tlb_flushes++;
     uint32_t n = cpu->nuser_fills;
     cpu->nuser_fills = 0;
@@ -349,6 +460,7 @@ void hv_tlb_flush_user(HvCpu *cpu) {
    flush that fall in it (all of them if there were too many to list). */
 void hv_tlb_flush_user_range(HvCpu *cpu, uint64_t va, uint64_t len) {
     FM_HOOK(fm_invalidate_range(va, len)); /* a user range may cover the window */
+    walk_cache_drop(cpu, va, len, 0); /* and the page tables under it */
     uint32_t n = cpu->nuser_fills;
     /* How long the guest's big user-range TLBIs cost: each one walks this CPU's
        user fills (up to HV_USER_FILLS slots, scattered over the TLB), and the
@@ -381,6 +493,7 @@ void hv_tlb_flush_user_range(HvCpu *cpu, uint64_t va, uint64_t len) {
    and the kernel half of the branch caches. */
 void hv_tlb_flush_kernel_range(HvCpu *cpu, uint64_t va, uint64_t len) {
     FM_HOOK(fm_invalidate_range(va, len)); /* a kernel range may cover the window */
+    walk_cache_drop(cpu, va, len, 1); /* and the page tables under it */
     if (cpu->m && cpu->m->stats_interval) cpu->m->stats.kernel_ranges++;
     uint64_t first = va & ~(uint64_t)PAGE_MASK;
     if (len <= (4096ull << HV_TLB_PAGE_BITS)) {
@@ -521,6 +634,7 @@ static void stash_drop_va(HvPerCpu *p, uint64_t va, int asid);
 
 void hv_tlb_flush_va_asid(HvCpu *cpu, uint64_t va, int asid) {
     FM_HOOK(fm_invalidate_range(va, 1)); /* a per-page TLBI under the window drops that granule */
+    walk_cache_drop_va(cpu, va, -1); /* the page's table may have changed */
     /* Tagged addresses may sit in any slot's tag byte, so check by the low 56 bits. */
     uint32_t idx = (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1);
     hv_ijc_drop_va(cpu, va, asid);
@@ -536,6 +650,7 @@ void hv_tlb_flush_va_asid(HvCpu *cpu, uint64_t va, int asid) {
    process refill its whole TLB the next time it ran). */
 void hv_tlb_flush_va_page(HvCpu *cpu, uint64_t va, int asid) {
     FM_HOOK(fm_invalidate_range(va, 1)); /* a per-page TLBI under the window drops that granule */
+    walk_cache_drop_va(cpu, va, -1); /* the page's table may have changed */
     uint32_t idx = (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1);
     hv_ijc_drop_va(cpu, va, asid);
     if (!((va >> 55) & 1) && cpu->pc_state) stash_drop_va(cpu->pc_state, va, asid);
@@ -1449,6 +1564,7 @@ static int walks_elsewhere(HvCpu *target, uint32_t s1, uint32_t s2, uint64_t va,
 
 int hv_tlbi_drop_remote_va(HvCpu *target, uint64_t va, int asid) {
     FM_HOOK(fm_invalidate_range(va, 1)); /* another CPU's TLBI may have changed this VA's mapping */
+    walk_cache_drop_va(target, va, -1); /* and the page table under it */
     HvPerCpu *p = target->pc_state;
     uint32_t s1 = __atomic_load_n(&p->walk_seq, __ATOMIC_SEQ_CST);
     /* mid-walk: it may be about to fill from the old table, unless the walk is of another page (and not a switch's) */
@@ -1492,6 +1608,7 @@ int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int a
        single-page sibling (hv_tlbi_drop_remote_va) already closes it; this one
        did not. */
     FM_HOOK(fm_invalidate_range(va, npages << HV_TLB_PAGE_BITS));
+    walk_cache_drop(target, va, npages << HV_TLB_PAGE_BITS, -1); /* and the page tables under it */
     HvPerCpu *p = target->pc_state;
     uint32_t s1 = __atomic_load_n(&p->walk_seq, __ATOMIC_SEQ_CST);
     if ((s1 & 1) && !walks_elsewhere(target, s1, s1, va, npages)) { if (target->m->stats_interval) target->m->stats.race_kind[0]++; return 0; }
