@@ -155,6 +155,38 @@ out-of-line words: exits N%, memory N%, syscalls N%, sysregs N%, group copies N%
 On the device: exits 15%, memory 85% -- the memory slow path (the exact
 recheck and the refill, about 23 words a miss) is the piece to attack next.
 
+What the memory slow path is made of (the cold part of one access, dumped and
+disassembled):
+
+| piece | words | note |
+|---|---|---|
+| the exact recheck (the access is in the last 15 bytes of a granule) | 6 | only needed for the accesses near a granule end, and it does save them: the device log has 21K of those a second |
+| the refill (the helper call) | 7 | the address in x7, the guest's x30 saved, the thunk, the info in the pool, the resume |
+| the join and the failure branches | ~4 | |
+| the window check (only when the fastmem window is in use) | 20-36 | left out now: see above |
+
+The recheck is 12% of the cold part (measured on the Mac with
+`tests/test_fastmem`: 1364 cold words with it, 1196 without, 30 blocks) and
+dropping it is not free: the accesses it saves would go through the C
+emulation instead (21K a second on the device), which is about what the
+smaller code would win back. So it stays.
+
+That leaves one way to make the slow paths much smaller: **share them**,
+the way crate does (its blocks are 3.6 words a guest instruction against
+Henge's 15.9). The cold part is 56% of the code, and almost all of it is
+the same few pieces copied into every block: the recheck, the refill, the
+exit stub, the chain call. A shared copy per shape, with the site passing
+what differs (the address, the size, where to come back to), would take the
+cold part from 8.4 words an instruction to a fraction of that.
+
+The hard part is the registers: a shared stub may only use the host's x6,
+x7 and x15 (the guest's own x6, x7 and x15 live in the HvCpu, so those three
+are free), and the site has to hand over the address, the size and the
+return point while the stub keeps the helper's two arguments (the info
+pointer and the address). That is why it has not been done yet: it wants a
+small ABI of its own, and the return address and the status have to travel
+somewhere that is not a guest register.
+
 ## The shared region and the branch cache's salt
 
 The branch cache's salt is per address space, so its entries for the shared
