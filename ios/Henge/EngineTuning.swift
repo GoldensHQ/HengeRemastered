@@ -14,6 +14,12 @@ enum EngineTuning {
        device without that file could not reach. They are Settings switches now. */
     static let fastmemTraceKey = "henge.perf.fastmemTrace"
     static let fastmemPickKey = "henge.perf.fastmemPick"
+    /* The translator's out-of-line window check (about twenty words in every
+       memory access's slow path). The C side serves the same window without
+       it, so turning it off keeps the walks away and makes the code a third
+       smaller -- on the iPad the window covered a region the guest hardly
+       used, so the checks were code for nothing. */
+    static let fastmemJitKey = "henge.perf.fastmemJit"
     static let warmReclaimKey = "henge.perf.warmReclaim"
     static let bootFastKey = "henge.perf.bootFast"
     static let fastmemRecoverKey = "henge.perf.fastmemRecover"
@@ -122,13 +128,14 @@ enum EngineTuning {
            debugging, put HV_EXIT_CHECKS=2 in Documents/henge-env.txt. */
         unsetenv("HV_EXIT_CHECKS")
         /* HV_FASTMEM_JIT: the translator's out-of-line window check (about
-           twenty words in every memory access's slow path). The engine's
-           default is on; the C side serves the same window without it, so
-           turning it off keeps the walks away and makes the code a third
-           smaller. Unset here so a value left in the process's environment
-           cannot keep it off (apply() only sets what it has), and so
-           Documents/henge-env.txt (read below) can still ask for it. */
-        unsetenv("HV_FASTMEM_JIT")
+           twenty words in every memory access's slow path). The C side serves
+           the same window without it, so turning it off keeps the walks away
+           and makes the code a third smaller. Written out explicitly ("1" or
+           "0"), like HV_FASTMEM: the engine's default is on, and a value left
+           in the process's environment from an earlier Mac start would
+           otherwise keep it off (apply() only sets what it has).
+           Documents/henge-env.txt (read below) still wins. */
+        env["HV_FASTMEM_JIT"] = (d.object(forKey: fastmemJitKey) as? Bool ?? true) ? "1" : "0"
         /* Off has to be set explicitly: the engine's own default is now 1, so
            merely unsetting the variable would leave this on. And on has to
            unset it: the variable stays in the process's environment from the

@@ -56,6 +56,9 @@ Every change keeps its original author in the git history.
   the helper call is back. Where the window covers everything (the
   `tests/test_fastmem` shapes) the check is worth 3.6x, so the default stays
   on and the device is the place to turn it off.
+- The app has a switch for it (Settings > Performance > "Window check in the
+  JIT code"), so the A/B needs no file and no rebuild: it applies the next
+  time a Mac starts.
 - The branch cache's salt is per address space, so its entries for the shared
   region (the dyld shared cache) are thrown away on every process switch and
   made again: 172K of the 180K light fills a second are there. One salt for

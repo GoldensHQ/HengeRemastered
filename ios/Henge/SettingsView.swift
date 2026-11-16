@@ -18,6 +18,7 @@ struct SettingsView: View {
     @AppStorage(EngineTuning.lateSwitchFlushKey) private var lateSwitchFlush = false
     @AppStorage(EngineTuning.fastmemTraceKey) private var fastmemTrace = true
     @AppStorage(EngineTuning.fastmemPickKey) private var fastmemPick = false
+    @AppStorage(EngineTuning.fastmemJitKey) private var fastmemJit = true
     @AppStorage(EngineTuning.warmReclaimKey) private var warmReclaim = false
     @AppStorage(EngineTuning.bootFastKey) private var bootFast = false
     @AppStorage(EngineTuning.fastmemRecoverKey) private var fastmemRecover = false
@@ -154,9 +155,12 @@ struct SettingsView: View {
                     Text("Normally one full TLB flush turns the linear-window fast path off for the whole launch. This re-verifies the window instead, as often as it takes, and logs each DISABLED (reprobing) / RE-ENABLED. The window is only used again after the same base and addend verify again, so a re-check cannot enable an unverified window. Changes the fail-closed lifetime, so off by default; quit and reopen Henge after switching.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Busiest fastmem window (experimental)", isOn: $fastmemPick)
+                    Toggle("Window check in the JIT code (experimental)", isOn: $fastmemJit)
+                    Text("The translator's own check for the linear-window fast path: about twenty words in the cold part of every memory access. Off leaves it out of the code, which makes the blocks a third smaller (so the code cache fills later and the guest translates less) while the engine still serves the window from the same map on the C side, so a miss on a verified page still skips the walk. On by default; compare 'out-of-line words', 'translated ... % of time' and 'again: va' with it on and off. Changes apply the next time a Mac starts.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Prewarm hot blocks after a flush (experimental)", isOn: $warmReclaim)
                     Toggle("Lighter boot display (experimental)", isOn: $bootFast)
-                    Text("Four A/B probes, all off by default. Turn on one at a time and compare 'fastmem ... hit %', 'again: va', 'chain fill' and the boot frame rate. Quit and reopen Henge after switching any of them.")
+                    Text("A/B probes. Turn one on at a time and compare 'fastmem ... hit %', 'again: va', 'chain fill' and the boot frame rate. Quit and reopen Henge after switching any of them.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Do not keep a process's TLB (experimental)", isOn: $noStash)
                     Text("When the guest switches address space, the old one's TLB entries are put aside so that coming back is fast. The stash holds 256 address spaces, so with a browser's dozens of processes each one finds its entries again when it comes back; with the eight it had before, it had lost them and had to walk the page tables again for every page it touched. At boot the guest spawns short-lived processes and threads (the media analysis daemon, the clock widget), and those entries are never used again: the log had 8000 switches a second carrying 182 entries each, over a million copies a second for nothing. This drops them instead, at the price of refilling the TLB when a process does come back. Off by default; it applies the next time a Mac starts.")
