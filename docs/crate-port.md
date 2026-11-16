@@ -255,6 +255,10 @@ microbenchmark, because it says what the guest actually does:
 - The branch cache is healthy: its misses are 9K/s (RET 4K/s, BR/BLR 5K/s)
   against 238K fills a second, and 83% of the dispatcher entries are a chain
   fill.
+- **The warm reclaim works** (the device log of 2026-11-17: 1020 hot blocks
+  put back right after a flush), but its ring held a thousand blocks -- a
+  second and a half of the guest's history, against a working set of
+  millions. It holds 65536 now, a minute and a half and 2.5 MB.
 
 ## What is left, and what it would cost
 

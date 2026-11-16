@@ -25,8 +25,16 @@
    Putting the hot blocks back first is what makes the app come back.
    Experimental and off by default: no change to the region layout, slots or
    chains, and lookup() revalidates each entry (hash + page_gen) before
-   publishing anything. */
-#define HV_WARM_N 1024
+   publishing anything.
+
+   The ring holds the blocks the guest keeps asking for. It used to hold a
+   thousand of them, which is a second and a half of the guest's history (the
+   device log 2026-11-17 shows the ring filled and the whole thousand put
+   back after a flush -- and the guest's working set is far bigger than a
+   thousand blocks, so most of the hot code was still cold when the guest
+   asked for it). 65536 entries are a minute and a half of history and 2.5 MB
+   of zeroed memory. */
+#define HV_WARM_N 65536
 typedef struct {
     HvMachine *m;
     uint64_t va[HV_WARM_N], pa[HV_WARM_N];

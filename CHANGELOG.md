@@ -46,6 +46,9 @@ Every change keeps its original author in the git history.
 - The `again: va` number counts a hash hit, not a retranslation (the bits are
   hashed, so a fresh address hits a set bit too). The stats print the floor
   under it now: the share of the bits that are set.
+- The warm reclaim (the hot blocks put back after the code cache fills) had a
+  ring of a thousand blocks: a second and a half of the guest's history,
+  against a working set of millions. It holds 65536 now.
 - `HV_FASTMEM_JIT=0` leaves the window check out of the translated code. The
   check is about twenty words in every memory access's slow path, and it can
   only serve the accesses inside the fastmem window: on the iPad the window
