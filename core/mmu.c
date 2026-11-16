@@ -1454,6 +1454,37 @@ static void fm_invalidate_range(uint64_t va, uint64_t len) {
     fm_clear_range(HV_FASTMEM_EL1, va, len);
 }
 
+/* The shared region: the dyld shared cache, which macOS maps into every
+   process at the same place (0x180000000..0x280000000). */
+#define HV_SHARED_LO 0x180000000ull
+#define HV_SHARED_SIZE 0x100000000ull
+#define hv_shared_va(va) ((va - HV_SHARED_LO) < HV_SHARED_SIZE)
+
+/* Does the guest map the shared region's pages the same way in every process?
+   The branch cache's salt is per address space, so its entries for the shared
+   region are thrown away on every process switch and made again (the device
+   log: 172K/s of the light fills are in the shared region). One salt for the
+   whole region would serve them all -- but only if the region really is the
+   same everywhere, or a cached target would be another process's code.
+   This watches the pages as they are filled and counts how often two address
+   spaces mapped the same page to the same physical page (or to different
+   ones). Only the fills that walk are seen: a page that comes back from a
+   stash is not walked and tells nothing. */
+static void shmap_note(HvCpu *cpu, uint64_t page_va, uint64_t page_pa) {
+    HvPerCpu *p = cpu->pc_state;
+    if (!p) return;
+    HvMachine *m = cpu->m;
+    int asid = current_asid(cpu);
+    uint32_t i = (uint32_t)((page_va * 0x9e3779b97f4a7c15ull) >> 54); /* 1024 slots */
+    struct HvShMap *e = &p->shmap[i];
+    if (m && m->stats_interval) {
+        m->stats.shmap[2]++;
+        if (e->used && e->va == page_va && (int)e->asid != asid)
+            m->stats.shmap[e->pa == page_pa ? 0 : 1]++;
+    }
+    e->va = page_va, e->pa = page_pa, e->asid = (uint32_t)asid, e->used = 1;
+}
+
 static void tlb_fill(HvCpu *cpu, uint64_t va, int el, const HvWalk *w) {
     FM_HOOK(fm_note(cpu, va, w, el)); /* before any early return, so device/small pages count too */
     if ((va >> 55) & 1) kva_note(va & ~(uint64_t)PAGE_MASK);
@@ -1462,6 +1493,7 @@ static void tlb_fill(HvCpu *cpu, uint64_t va, int el, const HvWalk *w) {
     if (!ram) return;
     uint64_t page_pa = w->pa & ~PAGE_MASK;
     if (page_pa < ram->pa || page_pa + PAGE_MASK + 1 - ram->pa > ram->size) return;
+    if (el == 0 && hv_shared_va(va)) shmap_note(cpu, va & ~(uint64_t)PAGE_MASK, page_pa);
     uint64_t pg = (page_pa - ram->pa) >> HV_TLB_PAGE_BITS;
     uint64_t page_va = va & ~PAGE_MASK;
     int table = hv_tlb_table(cpu, el);
@@ -1949,7 +1981,7 @@ static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
         }
         m->stats.light_kind[k]++;
         m->stats.ijc_light++;
-        if (!kernel) m->stats.light_region[(va - 0x180000000ull) < 0x100000000ull ? 0 : 1]++;
+        if (!kernel) m->stats.light_region[hv_shared_va(va) ? 0 : 1]++;
     }
     /* Cached only while the TLB still maps it, inside ijc_seq (see hv_ijc_fill_checked). */
     if (!hv_ijc_fill_checked(cpu, b)) return 0;

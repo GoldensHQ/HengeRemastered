@@ -789,6 +789,16 @@ static void print_stats(HvCpu *cpu, int force) {
             double tw = RATE(words_inline) + RATE(words_ool) + RATE(words_pool) + 1e-9;
             fprintf(stderr, "  code words: inline %.0f%% out of line %.0f%% literals %.0f%%\n", 100 * RATE(words_inline) / tw,
                     100 * RATE(words_ool) / tw, 100 * RATE(words_pool) / tw);
+            /* What fills the out-of-line part: it is most of the code, and the
+               code cache filling up is what makes the guest translate again. */
+            double ow = RATE(ool_words[0]) + RATE(ool_words[1]) + RATE(ool_words[2]) + RATE(ool_words[3]) +
+                        RATE(ool_words[4]) + RATE(ool_words[5]) + 1e-9;
+            fprintf(stderr, "  out-of-line words: exits %.0f%%, memory %.0f%%, syscalls %.0f%%, sysregs %.0f%%, group copies %.0f%%, group stubs %.0f%%"
+                            " (%.0fK/s of %.0fK/s)\n",
+                    100 * RATE(ool_words[0]) / ow, 100 * RATE(ool_words[1]) / ow, 100 * RATE(ool_words[2]) / ow,
+                    100 * RATE(ool_words[3]) / ow, 100 * RATE(ool_words[4]) / ow, 100 * RATE(ool_words[5]) / ow,
+                    (RATE(ool_words[0]) + RATE(ool_words[1]) + RATE(ool_words[2]) + RATE(ool_words[3]) +
+                     RATE(ool_words[4]) + RATE(ool_words[5])) / 1e3, RATE(words_ool) / 1e3);
         }
         fprintf(stderr, "  new code pages %.0f/s; waits: tlbi acks %.0f/s %.1f%%, device lock %.0f/s %.1f%%, translation lock %.0f/s %.1f%% (of one CPU)\n",
                 RATE(code_protects), RATE(syncs), RATE(sync_ticks) / 240000.0, RATE(dev_waits), RATE(dev_wait_ticks) / 240000.0,
@@ -840,6 +850,11 @@ static void print_stats(HvCpu *cpu, int force) {
             }
         }
         fprintf(stderr, "  user light fills: shared region %.0fK/s, elsewhere %.0fK/s\n", RATE(light_region[0]) / 1e3, RATE(light_region[1]) / 1e3);
+        /* Is the shared region the same in every process? If it is, one salt
+           could serve it all and the branch cache would not have to make its
+           entries again on every process switch. */
+        fprintf(stderr, "  shared region mapped by two address spaces: same physical page %.0f/s, another one %.0f/s (of %.0f/s fills)\n",
+                RATE(shmap[0]), RATE(shmap[1]), RATE(shmap[2]));
         fprintf(stderr, "  code-page protects/s: none %.0f, one entry %.0f, whole-TLB scans %.0f\n", RATE(protect_kind[0]),
                 RATE(protect_kind[1]), RATE(protect_kind[2]));
         fprintf(stderr, "  fast resume refused/s: state %.0f, exit request %.0f, interrupt %.0f, timer %.0f, not cached %.0f\n", RATE(fr_fail[0]),

@@ -137,6 +137,14 @@ typedef struct HvStats {
     uint64_t helper[12];      /* by HV_OP_* */
     uint64_t tlb_flushes, fetch_walks, exceptions, interrupts;
     uint64_t walk_cache_hits, walk_cache_misses; /* the walk cache: a walk that found its descriptor, or did not */
+    /* The out-of-line (cold) part of the blocks, by what put it there: the exit
+       stubs, the memory slow paths, the SYS and MRS helpers, the grouped
+       accesses' copies, and the group copies themselves. */
+    uint64_t ool_words[6];
+    /* The shared region (the dyld shared cache) mapped by two address spaces:
+       [0] the same page to the same physical page, [1] to another one, [2] the
+       fills that were compared. */
+    uint64_t shmap[3];
     uint64_t wfi, wfi_ticks;  /* WFI exits, host ticks spent asleep */
 } HvStats;
 
@@ -179,10 +187,17 @@ typedef struct HvTlbStash {
     HvTlbEntry *ent;
 } HvTlbStash;
 
+/* The shared region's pages, as the last address space that filled one mapped
+   it: the dyld shared cache is the same in every process, so one salt could
+   serve them all -- but only if the guest agrees, and this says whether it
+   does (see shmap_note in mmu.c). */
+typedef struct HvShMap { uint64_t va, pa; uint32_t asid, used; } HvShMap;
+
 typedef struct HvPerCpu {
     /* Interrupt lines into this CPU, driven by the GIC. First and together:
        translated code reads both with one load (HvCpu.lines_ptr). */
     int irq_line, fiq_line;
+    HvShMap shmap[1024];
     uint64_t *ijc;           /* indirect-branch cache tables (cpu->ijc points here) */
     uint64_t ijc_pages[2][1024]; /* hashed bitmap of the user pages any process cached targets in (for all-ASID TLBIs) */
     /* Hashed bitmap of (page, salt) pairs with cached targets: a TLBI for one

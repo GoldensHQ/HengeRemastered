@@ -35,6 +35,13 @@ typedef struct {
 
 enum { OOL_EXIT, OOL_SLOW, OOL_SYS, OOL_MRS, OOL_GROUP };
 
+/* Which counter of HvStats.ool_words each kind of out-of-line piece goes to:
+   the exits, the memory slow paths, the system calls, the system registers,
+   the grouped accesses' plain copies (they are in the hot part, but they are
+   the groups' price) and their stubs. */
+enum { OOL_SLOT_EXIT, OOL_SLOT_SLOW, OOL_SLOT_SYS, OOL_SLOT_MRS, OOL_SLOT_COPY, OOL_SLOT_GROUP };
+static const uint8_t ool_slot[5] = {OOL_SLOT_EXIT, OOL_SLOT_SLOW, OOL_SLOT_SYS, OOL_SLOT_MRS, OOL_SLOT_GROUP};
+
 typedef struct {
     uint32_t at;        /* the branch that jumps here */
     uint32_t join;      /* slow paths come back here */
@@ -88,6 +95,7 @@ typedef struct {
     uint32_t nfix;
     Ool ool[MAX_OOL];
     uint32_t nool;
+    uint32_t ool_words[6]; /* the words the cold part took, by what put them there */
     struct { uint32_t slot, at, flags, stub, cond_at; uint64_t target; uint8_t cold, stub_cold, has_cond; } site[MAX_OOL]; /* chainable exits: their slot, the B chaining patches, its stub, where to; the hot part's conditional branch to it if chaining may patch that too */
     int site_direct;    /* the exit just written needs nothing done before its B: no check, no restores */
     uint32_t nsite;
@@ -1793,10 +1801,11 @@ static uint32_t link_site(Emit *e, uint32_t at) {
     return at;
 }
 
-/* Written in the cold part; everything it branches back to is in the hot one. */
-static void emit_ool(Emit *e) {
-    for (uint32_t i = 0; i < e->nool; i++) {
-        Ool *o = &e->ool[i];
+/* One out-of-line piece: written in the cold part; everything it branches back
+   to is in the hot one. The words it takes are counted by kind (see
+   OolSlot): the cold part is most of the code (61% on the device), so what
+   fills it is worth knowing. */
+static void emit_ool_one(Emit *e, Ool *o) {
         int refill = o->kind == OOL_SLOW && o->rflags;
         uint32_t retry = o->retry;
         if (refill && !e->flat) { /* the refill's way back counts words, so a word near it to go on from */
@@ -1818,7 +1827,7 @@ static void emit_ool(Emit *e) {
             unspill(e, o->restore, o->nrestore);
             put(e, B_OP);
             plink(e, e->n - 1, 1, e->grp[o->pc].copy_at, 0);
-            continue;
+            return;
         }
         if (refill && o->fm_cold) {
             /* A TLB miss whose granule the window map has verified needs no
@@ -1864,7 +1873,7 @@ static void emit_ool(Emit *e) {
             put_helper_refill(e, o->pc, o->insn, o->rflags, retry);
             put(e, B_OP);
             plink(e, e->n - 1, 1, o->join, 0);
-            continue;
+            return;
         }
         unspill(e, o->restore, o->nrestore);
         if (o->kind == OOL_EXIT) {
@@ -1881,6 +1890,18 @@ static void emit_ool(Emit *e) {
             put(e, B_OP);
             plink(e, e->n - 1, 1, o->join, 0);
         }
+}
+
+/* The out-of-line part of a block, piece by piece. The cold part is most of
+   the code (61% of the words on the device, against 29% inline), so what
+   fills it decides how fast the code cache fills up -- and how much of the
+   guest's time goes into translating again. */
+static void emit_ool(Emit *e) {
+    for (uint32_t i = 0; i < e->nool; i++) {
+        Ool *o = &e->ool[i];
+        uint32_t n0 = e->n;
+        emit_ool_one(e, o);
+        e->ool_words[ool_slot[o->kind]] += e->n - n0;
     }
 }
 
@@ -2023,6 +2044,7 @@ static int translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32
     hv_fastmem_gate();
     Emit *e = &E;
     e->n = e->other_n = e->npool = e->nfix = e->nool = e->nsite = e->nrel = 0;
+    memset(e->ool_words, 0, sizeof e->ool_words);
     e->w = e->hot;
     e->in_cold = 0;
     e->flat = hv_knob[HV_K_TEST2];
@@ -2062,12 +2084,15 @@ static int translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32
     b->ninsns = i;
     uint32_t inline_words = e->n;
     if (!e->nogroup && e->ngrp && emit_group_copies(e, code, b->va, i) != 0) return -1;
+    uint32_t copy_words = e->n - inline_words; /* the groups' plain copies (they are in the hot part) */
     cold_on(e);
     emit_ool(e);
     if (m->stats_interval) {
-        m->stats.words_inline += inline_words;
+        m->stats.words_inline += e->flat ? inline_words : inline_words + copy_words;
         m->stats.words_ool += e->n - (e->flat ? inline_words : 0);
         m->stats.words_pool += e->npool * 2;
+        for (int k = 0; k < 6; k++) m->stats.ool_words[k] += e->ool_words[k];
+        m->stats.ool_words[OOL_SLOT_COPY] += copy_words;
     }
 
     /* Pool after the cold code, 8-byte aligned; both parts start 8-byte aligned. */
