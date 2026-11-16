@@ -39,11 +39,13 @@ Every change keeps its original author in the git history.
   of those words are the out-of-line part: the slow paths, the exits and the
   window check. The code cache fills up (1.5 GB, five times in 250 s), so every
   translation is dropped with it and the guest translates the same code again
-  and again (94% of the translations were of a VA translated before, 5-17% of
-  the time spent translating).
+  and again: 5-17% of the time is spent translating.
 - The stats now say what fills the out-of-line part: the exits, the memory
   slow paths, the system calls, the system registers, the grouped accesses'
   copies and the window check, each as words a second and as a share.
+- The `again: va` number counts a hash hit, not a retranslation (the bits are
+  hashed, so a fresh address hits a set bit too). The stats print the floor
+  under it now: the share of the bits that are set.
 - `HV_FASTMEM_JIT=0` leaves the window check out of the translated code. The
   check is about twenty words in every memory access's slow path, and it can
   only serve the accesses inside the fastmem window: on the iPad the window

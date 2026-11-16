@@ -163,8 +163,12 @@ microbenchmark, because it says what the guest actually does:
   inline; the rest is the cold part of the blocks: the slow paths, the literal
   pool, the unpatched exits). crate's kernel code is 3.6. The 1.5 GB JIT region
   fills in minutes, five times in the run, and every translation is dropped with
-  it: `again: va` climbs from 6% to 94%, and translating takes 5-17% of the
-  time. **This, not the walk, is what the device spends its time on.**
+  it, so the guest walks its way back through everything it runs. Translating
+  takes 5-17% of the time. **This, not the walk, is what the device spends its
+  time on.** (The `again: va` number is a hash hit, not a retranslation: the
+  bits are hashed, so a fresh address hits a set bit too. The stats print the
+  floor under it now -- the share of the bits that are set -- so the device's
+  88% is read as what it is.)
   Per instruction, the inline words are: copy 40% x 1.0, pcrel 5% x 1.0,
   branch 17% x 7.2, branch-reg 3% x 12.1, memory 32% x 9.9, pac 3% x 0.5.
   So the two big ones are a memory access (9.9 words) and a branch (7.2) --
