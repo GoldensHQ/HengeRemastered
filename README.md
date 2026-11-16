@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/icon.png" width="120" height="120" alt="Henge">
+  <img src="docs/icon.png" width="120" height="120" alt="Henge Remastered">
 </p>
 
-<h1 align="center">Henge</h1>
+<h1 align="center">Henge Remastered</h1>
 
 <p align="center">macOS on your iPhone and iPad.</p>
 

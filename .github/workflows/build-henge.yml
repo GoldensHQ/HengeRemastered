@@ -11,9 +11,9 @@
 # your certificate carries it, and Henge falls back to file-backed guest RAM
 # without it.
 
-name: Build Henge IPA
+name: Build Henge Remastered IPA
 
-# Manual only (Actions tab > Build Henge IPA > Run workflow): pushes to main don't build an IPA.
+# Manual only (Actions tab > Build Henge Remastered IPA > Run workflow): pushes to main don't build an IPA.
 on:
   workflow_dispatch: {}
 
@@ -78,7 +78,7 @@ jobs:
       - name: Upload Henge.ipa
         uses: actions/upload-artifact@v4
         with:
-          name: Henge-ipa-${{ github.sha }}
+          name: HengeRemastered-ipa-${{ github.sha }}
           path: /Users/runner/Desktop/Henge.ipa
           if-no-files-found: error
 
@@ -89,6 +89,6 @@ jobs:
       - name: Upload Henge.tipa
         uses: actions/upload-artifact@v4
         with:
-          name: Henge-tipa-${{ github.sha }}
+          name: HengeRemastered-tipa-${{ github.sha }}
           path: /Users/runner/Desktop/Henge.tipa
           if-no-files-found: error
