@@ -52,6 +52,8 @@ final class Installer: NSObject, ObservableObject {
         case preparing
         case installing
         case done(String)
+        /// The image arrived while Henge was hidden: the restore waits for the app to be opened.
+        case paused(String)
         case failed(String)
     }
 
@@ -86,19 +88,35 @@ final class Installer: NSObject, ObservableObject {
     static func haveImage(_ r: MacOSRelease) -> Bool { imageSize(r) != nil }
 
     static func deleteImage(_ r: MacOSRelease) {
+        BackgroundDownloads.shared.cancel(part: partPath(r))
         try? FileManager.default.removeItem(at: imagePath(r))
         try? FileManager.default.removeItem(at: partPath(r))
+        RangedDownload.discardPending(partPath(r))
     }
     /// Where a download in progress (or stopped partway) is kept.
     nonisolated static func partPath(_ r: MacOSRelease) -> URL { imageDirectory.appendingPathComponent("\(r.id).ipsw.part") }
     /// Bytes of a download that stopped partway, or nil.
     static func partSize(_ r: MacOSRelease) -> Int64? {
-        let n = RangedDownload.size(of: partPath(r))
+        let n = RangedDownload.downloaded(of: partPath(r))
         return n > 0 ? n : nil
     }
 
-    /// Free space an install takes: the new Mac's disk, and the download if it is not here yet.
-    static func spaceNeeded(_ r: MacOSRelease) -> Int64 { (haveImage(r) ? 0 : max(r.bytes - (partSize(r) ?? 0), 0)) + r.macBytes }
+    /// True once the whole image is on the device, even if it still waits as a background remainder.
+    static func downloadReady(_ r: MacOSRelease) -> Bool {
+        haveImage(r) || RangedDownload.hasPending(partPath(r))
+    }
+
+    /// Free space an install takes: the new Mac's disk, the rest of the download, and the room a
+    /// resumed download needs while its finished remainder is joined to `.part`.
+    static func spaceNeeded(_ r: MacOSRelease) -> Int64 {
+        if haveImage(r) { return r.macBytes }
+        let part = partPath(r)
+        let joined = RangedDownload.size(of: part)
+        let pending = RangedDownload.pendingSize(of: part)
+        let remaining = max(r.bytes - joined - pending, 0)
+        let merge = joined > 0 ? max(remaining, pending) : 0
+        return remaining + merge + r.macBytes
+    }
     /// An estimate for a custom IPSW, which has no MacOSRelease to ask.
     static let newMacBytes: Int64 = 24 << 30
 
@@ -114,7 +132,7 @@ final class Installer: NSObject, ObservableObject {
         guard !busy else { return }
         phase = .checking
         machineName = name
-        UIApplication.shared.isIdleTimerDisabled = true // the screen locking would suspend the download and the restore
+        UIApplication.shared.isIdleTimerDisabled = true // a locked screen would suspend the restore
         grace = UIApplication.shared.beginBackgroundTask(withName: "Henge install") {
             MainActor.assumeIsolated { Installer.shared.endGrace() }
         }
@@ -125,7 +143,12 @@ final class Installer: NSObject, ObservableObject {
                 try checkSpace(Self.spaceNeeded(release))
                 let rom = try await BootROM.file() // before the long download, so a problem shows up at once
                 HengeLog.log("install", "boot ROM ready")
-                let ipsw = try await download(release)
+                guard let ipsw = try await download(release) else {
+                    // The system finished the transfer while Henge was hidden. Writing macOS needs
+                    // the app in front (and JIT), so wait for the user instead of starting it now.
+                    phase = .paused("\(release.name) is downloaded. Tap Continue, then Install, to write it to the new Mac.")
+                    return
+                }
                 phase = .preparing
                 var mac = try prepare(name: name, ramMB: ramMB, rom: rom)
                 mac.osName = release.name
@@ -192,7 +215,7 @@ final class Installer: NSObject, ObservableObject {
 
     // MARK: Download
 
-    private func download(_ r: MacOSRelease) async throws -> URL {
+    private func download(_ r: MacOSRelease) async throws -> URL? {
         let dest = Self.imagePath(r)
         try FileManager.default.createDirectory(at: Self.imageDirectory, withIntermediateDirectories: true)
         Machines.excludeFromBackup(Self.imageDirectory)
@@ -203,23 +226,42 @@ final class Installer: NSObject, ObservableObject {
         phase = .downloading
         // Into a .part file next to where it ends up: an interrupted download (no network, Henge closed or killed)
         // goes on from where it stopped next time, and Install's trash button deletes a partial one too (#58).
+        // The background session leaves the bytes it fetched beside the .part; merge() joins them.
         let part = Self.partPath(r)
-        received = RangedDownload.size(of: part)
+        received = RangedDownload.downloaded(of: part)
         expected = r.bytes
         if received > 0 { HengeLog.log("install", "going on with \(r.name)'s download from \(ByteText.string(UInt64(received)))") }
         HengeLog.log("install", "downloading \(r.url.absoluteString)")
         for attempt in 1...20 {
-            let d = RangedDownload(url: r.url, part: part) { have, total in
-                Task { @MainActor in
-                    Installer.shared.received = have
-                    if total > 0 { Installer.shared.expected = total }
-                }
-            }
             do {
-                try await d.run()
-                try? FileManager.default.removeItem(at: dest)
-                try FileManager.default.moveItem(at: part, to: dest)
-                return dest
+                if RangedDownload.hasPending(part) {
+                    guard AppActivity.isActive else { return nil }
+                    if try await merge(part) { return try take(part, dest) }
+                }
+                let d = RangedDownload(url: r.url, part: part) { have, total in
+                    Task { @MainActor in
+                        Installer.shared.received = have
+                        if total > 0 { Installer.shared.expected = total }
+                    }
+                }
+                let finishedInBackground = try await d.run()
+                // The system finished it while Henge was hidden: never start the restore from
+                // here, even if the user has just opened the app. They tap Continue instead.
+                guard !finishedInBackground else {
+                    HengeLog.log("install", "the download finished while Henge was hidden; waiting for the user")
+                    return nil
+                }
+                if RangedDownload.hasPending(part) {
+                    // Writing macOS needs Henge in front; joining a GB-sized tail here would be cut short.
+                    guard AppActivity.isActive else { return nil }
+                    if try await merge(part) {
+                        guard AppActivity.isActive else { return nil }
+                        return try take(part, dest)
+                    }
+                    throw message("The finished download could not be joined; fetching it again.")
+                }
+                guard AppActivity.isActive else { return nil }
+                return try take(part, dest)
             } catch {
                 if Task.isCancelled || attempt == 20 { throw error }
                 HengeLog.log("install", "download interrupted (\(error.localizedDescription)) at \(ByteText.string(UInt64(RangedDownload.size(of: part)))); going on")
@@ -227,6 +269,24 @@ final class Installer: NSObject, ObservableObject {
             }
         }
         throw message("The download kept failing.")
+    }
+
+    /// Moves the finished `.part` to the image's place.
+    private func take(_ part: URL, _ dest: URL) throws -> URL {
+        try? FileManager.default.removeItem(at: dest)
+        try FileManager.default.moveItem(at: part, to: dest)
+        return dest
+    }
+
+    /// Joins a finished background remainder to `.part`, off the main thread, with progress.
+    /// Returns true when `.part` is now the whole file.
+    private func merge(_ part: URL) async throws -> Bool {
+        try await RangedDownload.mergePending(part) { have, total in
+            Task { @MainActor in
+                Installer.shared.received = have
+                if total > 0 { Installer.shared.expected = total }
+            }
+        }
     }
 
 

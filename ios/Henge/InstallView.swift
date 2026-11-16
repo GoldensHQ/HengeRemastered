@@ -7,7 +7,7 @@ struct InstallView: View {
     @ObservedObject private var jit = JITCoordinator.shared
     @State private var jitReady = JITBootstrap.ready
     @StateObject private var display = DisplayRouter()
-    @State private var release = MacOSRelease.all.first(where: Installer.haveImage) ?? MacOSRelease.recommended
+    @State private var release = MacOSRelease.all.first(where: { Installer.downloadReady($0) }) ?? MacOSRelease.recommended
     @State private var name = "Mac"
     @State private var ramGB = Device.suggestedRAMGB
     @State private var deleteAfter = false
@@ -32,6 +32,7 @@ struct InstallView: View {
                             .padding(20)
                     case .downloading, .preparing, .installing: progress
                     case .done(let text): finished(text)
+                    case .paused(let text): paused(text)
                     case .failed(let text): failed(text)
                     }
                 }
@@ -173,9 +174,7 @@ struct InstallView: View {
         }
         .deskCard()
 
-        Button(customIPSW == nil
-               ? (Installer.haveImage(release) ? "Install" : "Download and Install")
-               : "Install from IPSW") {
+        Button(customIPSW == nil ? installTitle : "Install from IPSW") {
             if let ipsw = customIPSW {
                 installer.startCustom(ipsw: ipsw, name: name.isEmpty ? "Mac" : name, ramMB: ramGB * 1024, cpus: cpus)
             } else {
@@ -199,6 +198,13 @@ struct InstallView: View {
         }
     }
 
+    private var installTitle: String {
+        if Installer.haveImage(release) { return "Install" }
+        if Installer.downloadReady(release) { return "Continue Installation" }
+        if Installer.partSize(release) != nil { return "Resume Download" }
+        return "Download and Install"
+    }
+
     private var ipswTypes: [UTType] {
         if let t = UTType(filenameExtension: "ipsw") { return [t] }
         return [.data]
@@ -210,6 +216,8 @@ struct InstallView: View {
                 Text(r.name).font(.system(size: 16, weight: .medium)).foregroundStyle(Desk.text)
                 if let size = Installer.imageSize(r) {
                     Text("Downloaded, \(ByteText.string(UInt64(size)))").font(.system(size: 13)).foregroundStyle(Desk.good)
+                } else if Installer.downloadReady(r), let part = Installer.partSize(r) {
+                    Text("Downloaded, \(ByteText.string(UInt64(part)))").font(.system(size: 13)).foregroundStyle(Desk.good)
                 } else if let part = Installer.partSize(r) {
                     Text("\(ByteText.string(UInt64(part))) of \(ByteText.string(UInt64(r.bytes))) downloaded: goes on from there")
                         .font(.system(size: 13)).foregroundStyle(Desk.dim)
@@ -259,8 +267,16 @@ struct InstallView: View {
         return minutes <= 1 ? "About a minute left in this step" : "About \(minutes) minutes left in this step"
     }
 
+    private var progressNote: String {
+        let what = customIPSW?.deletingPathExtension().lastPathComponent ?? release.name
+        if case .downloading = installer.phase {
+            return "\(what) on this \(Device.name). You can hide Henge while it downloads; keep it open for the install."
+        }
+        return "\(what) on this \(Device.name). Keep Henge open."
+    }
+
     @ViewBuilder private var progress: some View {
-        Text("\(customIPSW?.deletingPathExtension().lastPathComponent ?? release.name) on this \(Device.name). Keep Henge open.")
+        Text(progressNote)
             .font(.system(size: 16))
             .foregroundStyle(Desk.dim)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -338,6 +354,19 @@ struct InstallView: View {
             Image(systemName: "checkmark.circle.fill").font(.system(size: 54)).foregroundStyle(Desk.good).padding(.top, 8)
             Text("Installed").font(.system(size: 24, weight: .bold))
             Text(text).font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .deskCard(radius: 30)
+        .padding(.top, 8)
+    }
+
+    private func paused(_ text: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "arrow.down.circle.fill").font(.system(size: 54)).foregroundStyle(Desk.accentLight).padding(.top, 8)
+            Text("Downloaded").font(.system(size: 24, weight: .bold))
+            Text(text).font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
+            Button("Continue") { installer.reset() }.buttonStyle(DeskButtonStyle()).padding(.top, 6)
         }
         .padding(20)
         .frame(maxWidth: .infinity)
