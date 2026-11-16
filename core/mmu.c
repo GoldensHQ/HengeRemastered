@@ -832,7 +832,7 @@ uint64_t hv_fastmem_cold_sites;     /* out-of-line checks emitted by translate.c
 enum { FM_PROBING, FM_ENABLED, FM_DISABLED };
 enum { R_NONE, R_HEADROOM, R_BUCKET, R_NONLINEAR, R_DIRTY, R_MACHINE, R_FLUSH, R_TIMEOUT };
 
-static int fm_gate = -1, fm_trace = -1, fm_headroom_gb, fm_need = FM_NEED_DEFAULT;
+static int fm_gate = -1, fm_trace = -1, fm_jit = -1, fm_headroom_gb, fm_need = FM_NEED_DEFAULT;
 static uint32_t fm_misses_need = HV_FASTMEM_MISSES; /* the misses a granule takes before the fast path gets it */
 static int fm_pick, fm_probe_bucket = -1; /* HV_FASTMEM_PICK=N: sample N fills, then only probe the busiest bucket */
 static int fm_state;                       /* atomic: PROBING/ENABLED/DISABLED */
@@ -876,6 +876,17 @@ static void fm_ensure_gate(void) {
        go/no-go from real TLB fills -- fail-closed. */
     fm_gate = (g && g[0] == '0' && g[1] == 0) ? 0 : 1;
     fm_trace = getenv("HV_FASTMEM_TRACE") != NULL ? 1 : 0;
+    /* HV_FASTMEM_JIT=0: the translator emits no out-of-line window check (it
+       is twenty words in the cold part of every access, and the cold part is
+       most of the code). The C side (hv_tlb_refill) still serves the window
+       from the same map, so a miss on a verified granule still skips the
+       walk: only the helper call is back. On the iPad the window covered a
+       region the guest hardly used (a handful of fills in a whole run), so
+       the checks were code for nothing. */
+    {
+        const char *j = getenv("HV_FASTMEM_JIT");
+        fm_jit = (j && j[0] == '0' && j[1] == 0) ? 0 : 1;
+    }
     /* The busiest window wins: the default probe took whichever bucket filled
        first, which on this device picked a window the guest hardly used. */
     const char *p = getenv("HV_FASTMEM_PICK");
@@ -910,6 +921,7 @@ void hv_fastmem_reset(void) {
        fastmem switch off would need Henge quit and reopened, not just another
        Mac start. */
     fm_gate = -1;
+    fm_jit = -1;
     fm_ensure_gate();
     fm_hooks_on = (fm_gate == 1);
     for (int e = 0; e < 2; e++) {
@@ -959,7 +971,7 @@ void hv_fastmem_map_reset(void) {
    time. The test harness also uses it to check the gate is re-read on reset. */
 int hv_fastmem_emit(void) {
     fm_ensure_gate();
-    if (!fm_gate) return 0;
+    if (!fm_gate || !fm_jit) return 0;
     return __atomic_load_n(&fm_state, __ATOMIC_RELAXED) != FM_DISABLED;
 }
 

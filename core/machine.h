@@ -137,10 +137,11 @@ typedef struct HvStats {
     uint64_t helper[12];      /* by HV_OP_* */
     uint64_t tlb_flushes, fetch_walks, exceptions, interrupts;
     uint64_t walk_cache_hits, walk_cache_misses; /* the walk cache: a walk that found its descriptor, or did not */
-    /* The out-of-line (cold) part of the blocks, by what put it there: the exit
-       stubs, the memory slow paths, the SYS and MRS helpers, the grouped
-       accesses' copies, and the group copies themselves. */
-    uint64_t ool_words[6];
+    /* The out-of-line (cold) part of the blocks, by what put it there: the
+       exits, the memory slow paths, the system calls, the system registers,
+       the grouped accesses' copies, their stubs, and the window check that
+       sits in front of a memory slow path. */
+    uint64_t ool_words[7];
     /* The shared region (the dyld shared cache) mapped by two address spaces:
        [0] the same page to the same physical page, [1] to another one, [2] the
        fills that were compared. */

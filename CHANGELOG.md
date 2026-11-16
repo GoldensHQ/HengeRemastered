@@ -34,6 +34,34 @@ Every change keeps its original author in the git history.
 - `docs/crate-port.md` says what crate's translator does that Henge's does not,
   what Henge already has, and what each remaining piece would cost.
 
+### The code the blocks carry
+- The device log says the blocks are 20 host words a guest instruction, and 61%
+  of those words are the out-of-line part: the slow paths, the exits and the
+  window check. The code cache fills up (1.5 GB, five times in 250 s), so every
+  translation is dropped with it and the guest translates the same code again
+  and again (94% of the translations were of a VA translated before, 5-17% of
+  the time spent translating).
+- The stats now say what fills the out-of-line part: the exits, the memory
+  slow paths, the system calls, the system registers, the grouped accesses'
+  copies and the window check, each as words a second and as a share.
+- `HV_FASTMEM_JIT=0` leaves the window check out of the translated code. The
+  check is about twenty words in every memory access's slow path, and it can
+  only serve the accesses inside the fastmem window: on the iPad the window
+  covered a region the guest hardly used (a few thousand fills in a whole run
+  against 338 thousand TLB misses a second), so the checks were code for
+  nothing. The C side (`hv_tlb_refill`) still serves the same window from the
+  same map, so a miss on a verified granule still skips the page walk; only
+  the helper call is back. Where the window covers everything (the
+  `tests/test_fastmem` shapes) the check is worth 3.6x, so the default stays
+  on and the device is the place to turn it off.
+- The branch cache's salt is per address space, so its entries for the shared
+  region (the dyld shared cache) are thrown away on every process switch and
+  made again: 172K of the 180K light fills a second are there. One salt for
+  the whole region would serve them all, but only if the guest maps the region
+  the same way in every process. The pages of the region are watched as they
+  are filled now, and the stats say how often two address spaces mapped the
+  same page to the same physical page, or to another one.
+
 ### The screen is a Magic Trackpad 2
 - The session's trackpad is no longer a relative mouse: the engine presents it to the Mac as
   a Magic Trackpad 2 (Apple's vendor multitouch format) on the xHCI USB bus, so the guest's

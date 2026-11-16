@@ -791,14 +791,15 @@ static void print_stats(HvCpu *cpu, int force) {
                     100 * RATE(words_ool) / tw, 100 * RATE(words_pool) / tw);
             /* What fills the out-of-line part: it is most of the code, and the
                code cache filling up is what makes the guest translate again. */
-            double ow = RATE(ool_words[0]) + RATE(ool_words[1]) + RATE(ool_words[2]) + RATE(ool_words[3]) +
-                        RATE(ool_words[4]) + RATE(ool_words[5]) + 1e-9;
-            fprintf(stderr, "  out-of-line words: exits %.0f%%, memory %.0f%%, syscalls %.0f%%, sysregs %.0f%%, group copies %.0f%%, group stubs %.0f%%"
+            double ow = 0;
+            for (int k = 0; k < 7; k++) ow += RATE(ool_words[k]);
+            ow += 1e-9;
+            fprintf(stderr, "  out-of-line words: exits %.0f%%, memory %.0f%%, syscalls %.0f%%, sysregs %.0f%%, group copies %.0f%%, group stubs %.0f%%, window checks %.0f%%"
                             " (%.0fK/s of %.0fK/s)\n",
                     100 * RATE(ool_words[0]) / ow, 100 * RATE(ool_words[1]) / ow, 100 * RATE(ool_words[2]) / ow,
                     100 * RATE(ool_words[3]) / ow, 100 * RATE(ool_words[4]) / ow, 100 * RATE(ool_words[5]) / ow,
-                    (RATE(ool_words[0]) + RATE(ool_words[1]) + RATE(ool_words[2]) + RATE(ool_words[3]) +
-                     RATE(ool_words[4]) + RATE(ool_words[5])) / 1e3, RATE(words_ool) / 1e3);
+                    100 * RATE(ool_words[6]) / ow,
+                    ow / 1e3, RATE(words_ool) / 1e3);
         }
         fprintf(stderr, "  new code pages %.0f/s; waits: tlbi acks %.0f/s %.1f%%, device lock %.0f/s %.1f%%, translation lock %.0f/s %.1f%% (of one CPU)\n",
                 RATE(code_protects), RATE(syncs), RATE(sync_ticks) / 240000.0, RATE(dev_waits), RATE(dev_wait_ticks) / 240000.0,
@@ -1272,7 +1273,7 @@ static int run_loop(HvCpu *cpu, int one) {
         cpu->last_stub = 0;
         cpu->icount++;
         m->stats.blocks++;
-        if (m->stats_interval && cpu->index == 0 && (m->stats.blocks & 0xffff) == 0) print_stats(cpu, 0);
+        if (m->stats_interval && cpu->index == 0 && (m->stats.blocks & 0x3f) == 0) print_stats(cpu, 0);
         if (m->gen_checks && ((uint64_t)(b->code - m->jit.base) >= m->jit.used || b->jit_gen != __atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST)))
             fprintf(stderr, "hengevm: cpu %u entering %p (rx+%llx, used %llx) for va %llx: block gen %u, now %u, maker %u\n", cpu->index, (void *)b->code, (unsigned long long)(b->code - m->jit.base) * 4, (unsigned long long)m->jit.used * 4, (unsigned long long)b->va, b->jit_gen, m->jit_gen, b->maker);
         hv_enter(cpu, b->code);

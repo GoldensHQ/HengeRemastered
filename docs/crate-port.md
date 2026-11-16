@@ -96,6 +96,64 @@ To measure it on the device, put `HV_WALK_CACHE=0` in the app's
 `Documents/henge-env.txt` and start the next Mac: the engine reads the knob
 when it starts, no rebuild needed.
 
+## The code the blocks carry
+
+The device log says the blocks are 20 host words a guest instruction, of which
+5.23 are inline and the rest is the out-of-line part (61% of the words; the
+literal pool is 10%). crate's kernel code is 3.6 words. That is what the
+device spends its time on: the 1.5 GB code region fills in minutes (five times
+in 250 s), every translation is dropped with it, `again: va` climbs from 6% to
+94%, and translating takes 5-17% of the time.
+
+Looking at the generated code (a block's cold part, dumped and disassembled)
+says where those words are:
+
+| piece | words | one per |
+|---|---|---|
+| the window check (fastmem) in front of a memory slow path | ~20 | memory access |
+| the memory slow path without it (the exact recheck and the refill) | ~12 | memory access |
+| the indirect-branch cache lookup | ~21 | indirect branch |
+| the chain thunk call | ~8 | cross-page direct branch |
+| the exit stub | ~7 | exit |
+
+So the biggest piece is the **window check**: twenty words in the cold part of
+*every* memory access, and it can only ever serve the accesses inside the
+fastmem window (1 GB, verified at run time). On the iPad that window sat over
+a region the guest hardly used -- a few thousand fills in a whole run against
+338 thousand TLB misses a second -- so the checks were code for nothing, and
+the code cache filled a third faster than it had to.
+
+The C side serves the same window without the check (`hv_tlb_refill` fills the
+TLB entry from the same map, so a miss on a verified granule still skips the
+walk), so the check only saves a helper call. `HV_FASTMEM_JIT=0` leaves it out
+of the translated code; where the window covers everything (the
+`tests/test_fastmem` shapes) the check is worth 3.6x, so the default stays on
+and the device is where to turn it off.
+
+The stats now say what fills the cold part, so this is measured rather than
+counted by hand:
+
+```
+out-of-line words: exits N%, memory N%, syscalls N%, sysregs N%, group copies N%, group stubs N%, window checks N% (N K/s of N K/s)
+```
+
+## The shared region and the branch cache's salt
+
+The branch cache's salt is per address space, so its entries for the shared
+region (the dyld shared cache, mapped into every process at the same place) are
+thrown away on every process switch and made again: 172K of the 180K light
+fills a second are there, and 9500 process switches a second retire the salts.
+One salt for the whole region would serve them all -- but only if the guest
+maps the region the same way in every process, or a cached target would be
+another process's code.
+
+The pages of the region are watched as they are filled now, and the stats say
+how often two address spaces mapped the same page to the same physical page,
+and how often to another one. If the answer is "always the same", the change
+is worth making: the salt would be chosen by the target's address instead of
+the process's, which costs a range check in the indirect branch's lookup (the
+one place where the hot code would grow).
+
 ## What the device log says (iPad16,2, iPadOS 27.0.1, 2026-11-15)
 
 A run on the iPad (the app's own `--stats` dump) is worth more than any

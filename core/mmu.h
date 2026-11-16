@@ -148,7 +148,10 @@ extern uint64_t hv_fastmem_cold_sites;  /* out-of-line checks emitted for TLB mi
    stdio is safe here). */
 int hv_fastmem_gate(void);
 /* 1 while new blocks should still contain the runtime window check: while the
-   probe is running or a window is enabled, 0 after a NO-GO decision. */
+   probe is running or a window is enabled, 0 after a NO-GO decision, and 0
+   with HV_FASTMEM_JIT=0 (the C side still serves the window; only the
+   translator's out-of-line check, twenty words in every access, is left
+   out). */
 int hv_fastmem_emit(void);
 int hv_fastmem_trace(void);        /* 1 iff HV_FASTMEM_TRACE is set (count hits) */
 void hv_fastmem_report(FILE *f);   /* the single go/no-go decision line */

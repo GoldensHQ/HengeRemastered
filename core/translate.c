@@ -38,8 +38,10 @@ enum { OOL_EXIT, OOL_SLOW, OOL_SYS, OOL_MRS, OOL_GROUP };
 /* Which counter of HvStats.ool_words each kind of out-of-line piece goes to:
    the exits, the memory slow paths, the system calls, the system registers,
    the grouped accesses' plain copies (they are in the hot part, but they are
-   the groups' price) and their stubs. */
-enum { OOL_SLOT_EXIT, OOL_SLOT_SLOW, OOL_SLOT_SYS, OOL_SLOT_MRS, OOL_SLOT_COPY, OOL_SLOT_GROUP };
+   the groups' price), their stubs, and the window check that sits in front of
+   a memory slow path (counted apart: it is the one piece that can be left
+   out of the code, see HV_FASTMEM_JIT). */
+enum { OOL_SLOT_EXIT, OOL_SLOT_SLOW, OOL_SLOT_SYS, OOL_SLOT_MRS, OOL_SLOT_COPY, OOL_SLOT_GROUP, OOL_SLOT_FMCHECK };
 static const uint8_t ool_slot[5] = {OOL_SLOT_EXIT, OOL_SLOT_SLOW, OOL_SLOT_SYS, OOL_SLOT_MRS, OOL_SLOT_GROUP};
 
 typedef struct {
@@ -95,7 +97,8 @@ typedef struct {
     uint32_t nfix;
     Ool ool[MAX_OOL];
     uint32_t nool;
-    uint32_t ool_words[6]; /* the words the cold part took, by what put them there */
+    uint32_t ool_words[7]; /* the words the cold part took, by what put them there */
+    uint32_t ool_fm_words; /* of them, the window check in front of a memory slow path */
     struct { uint32_t slot, at, flags, stub, cond_at; uint64_t target; uint8_t cold, stub_cold, has_cond; } site[MAX_OOL]; /* chainable exits: their slot, the B chaining patches, its stub, where to; the hot part's conditional branch to it if chaining may patch that too */
     int site_direct;    /* the exit just written needs nothing done before its B: no check, no restores */
     uint32_t nsite;
@@ -1117,6 +1120,11 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
     /* HV_FASTMEM: on a TLB miss, try the verified window map before the C
        helper. This lives in the out-of-line (cold) part, so an access that
        hits the TLB still runs exactly the code it would with fastmem off. */
+    /* The out-of-line window check (HV_FASTMEM): it is what the fast path
+       needs to serve a miss without a walk, but it is twenty words in the
+       cold part of every access, and the cold part is most of the code. The
+       C side (hv_tlb_refill) serves the same window without the check, so
+       the check only saves a helper call: HV_FASTMEM_JIT=0 leaves it out. */
     int fm_cold = !role && can_refill && hv_fastmem_emit() &&
                   op.kind == HV_MEM_SINGLE && !op.vec && !op.align && !op.unpriv &&
                   op.bytes <= 8 && el_idx != 2;
@@ -1835,6 +1843,7 @@ static void emit_ool_one(Emit *e, Ool *o) {
                to the memory instruction. Every failure falls through to the
                ordinary refill below. T and U are scratch here (not yet
                unspilled); addr is left intact. */
+            uint32_t fm_at = e->n; /* the check's words are counted apart: they are code for nothing when the window is not used */
             int V = o->addr, P = o->t, Q = o->u;
             int el = ((o->rflags >> 1) & 3) ? HV_FASTMEM_EL1 : HV_FASTMEM_EL0;
             uint32_t fails[8];
@@ -1863,6 +1872,7 @@ static void emit_ool_one(Emit *e, Ool *o) {
             plink(e, hit, 1, o->op_at, 0);
             for (int k = 0; k < nf; k++)                          /* failures land on the refill */
                 patch_branch(&e->w[fails[k]], (int64_t)e->n - fails[k]);
+            e->ool_fm_words += e->n - fm_at;
         }
         if (refill) {
             /* A TLB miss: hv_helper_thunk tries the light refill first (x7 = the
@@ -1899,9 +1909,10 @@ static void emit_ool_one(Emit *e, Ool *o) {
 static void emit_ool(Emit *e) {
     for (uint32_t i = 0; i < e->nool; i++) {
         Ool *o = &e->ool[i];
-        uint32_t n0 = e->n;
+        uint32_t n0 = e->n, fm0 = e->ool_fm_words;
         emit_ool_one(e, o);
-        e->ool_words[ool_slot[o->kind]] += e->n - n0;
+        uint32_t words = e->n - n0, fmw = e->ool_fm_words - fm0;
+        e->ool_words[ool_slot[o->kind]] += words - fmw; /* the window check is counted apart */
     }
 }
 
@@ -2045,6 +2056,7 @@ static int translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32
     Emit *e = &E;
     e->n = e->other_n = e->npool = e->nfix = e->nool = e->nsite = e->nrel = 0;
     memset(e->ool_words, 0, sizeof e->ool_words);
+    e->ool_fm_words = 0;
     e->w = e->hot;
     e->in_cold = 0;
     e->flat = hv_knob[HV_K_TEST2];
@@ -2091,8 +2103,9 @@ static int translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32
         m->stats.words_inline += e->flat ? inline_words : inline_words + copy_words;
         m->stats.words_ool += e->n - (e->flat ? inline_words : 0);
         m->stats.words_pool += e->npool * 2;
-        for (int k = 0; k < 6; k++) m->stats.ool_words[k] += e->ool_words[k];
+        for (int k = 0; k < 7; k++) m->stats.ool_words[k] += e->ool_words[k];
         m->stats.ool_words[OOL_SLOT_COPY] += copy_words;
+        m->stats.ool_words[OOL_SLOT_FMCHECK] += e->ool_fm_words;
     }
 
     /* Pool after the cold code, 8-byte aligned; both parts start 8-byte aligned. */
