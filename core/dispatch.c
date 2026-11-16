@@ -189,6 +189,21 @@ static void block_dump(const HvBlock *b, const uint32_t *code) {
     pthread_mutex_unlock(&mu);
 }
 
+/* Was this code translated before? The bits are hashed, so the answer is
+   approximate: two different addresses can share a bit, and the more addresses
+   there are, the more of the "again" numbers are that and not a retranslation.
+   The share of the bits that are set is the floor under the number (a fresh
+   address hits a set bit with that probability), and it is what the stats
+   print next to it. */
+static uint64_t seen_va[1 << 18], seen_vapa[1 << 18];
+
+static double seen_collision_floor(void) {
+    uint64_t set = 0;
+    for (size_t i = 0; i < sizeof seen_va / sizeof seen_va[0]; i++)
+        set += (uint64_t)__builtin_popcountll(seen_va[i]);
+    return (double)set * 100.0 / (double)(sizeof seen_va * 8);
+}
+
 static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, const uint32_t *code, uint32_t avail) {
     HvMachine *m = cpu->m;
     uint32_t j = (uint32_t)((va >> 2) ^ (va >> 18) ^ ((uint64_t)flags << 13)) & ((1u << HV_JC_BITS) - 1);
@@ -205,7 +220,6 @@ static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, con
         warm_note(m, va, pa, flags);
         return b;
     }
-
     if (m->flush_pending) goto flush_unlocked;
     /* Writes to this page must take the slow path from now on so we notice them:
        before its code is read (so a write after that, or the IC IVAU after it,
@@ -264,7 +278,6 @@ static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, con
     m->stats.translations++;
     if (m->stats_interval) {
         m->stats.translated_words += m->jit.used - used0;
-        static uint64_t seen_va[1 << 18], seen_vapa[1 << 18]; /* was this code translated before? (hashed, so approximate) */
         uint32_t hv = (uint32_t)(((va >> 2) ^ flags) * 0x9e3779b97f4a7c15ull >> 40);
         uint32_t hp = (uint32_t)((((va >> 2) ^ flags) * 0x9e3779b97f4a7c15ull ^ pa * 0xc2b2ae3d27d4eb4full) >> 40);
         if (seen_va[hv >> 6] >> (hv & 63) & 1) m->stats.retrans_va++;
@@ -872,8 +885,15 @@ static void print_stats(HvCpu *cpu, int force) {
                 s->stash_hits - last.stash_hits ? (double)(s->stash_entries - last.stash_entries) / (s->stash_hits - last.stash_hits) : 0.0);
         fprintf(stderr, "  a switch into an address space with no stash: %.0f/s (it walks the page tables again), stashes that had to give way: %.0f/s, stashes taken over from a process that is gone: %.0f/s, stashes in use: %d (of %d per CPU)\n",
                 RATE(stash_miss), RATE(stash_evict), RATE(stash_stale_use), hv_stash_live(m), HV_STASHES);
-        fprintf(stderr, "  hot blocks put back after a full flush: %.0f/s (the code cache filled and every translation was dropped)\n",
-                RATE(warm_blocks));
+        /* The count in all, not the rate: the blocks are put back after a
+           flush, and a flush happens every few dozen seconds, so the rate over
+           one interval says "0/s" in every window without one. */
+        fprintf(stderr, "  hot blocks put back after a full flush: %llu in all (%.0f/s; the code cache fills and every translation is dropped with it)\n",
+                (unsigned long long)s->warm_blocks, RATE(warm_blocks));
+        /* The "again: va" number counts a hash hit, not a retranslation: the
+           floor under it is the share of the hash's bits that are set. */
+        fprintf(stderr, "  of the translations, %.0f%% were of a VA translated before (the hash's own collisions account for %.0f%%)\n",
+                100.0 * RATE(retrans_va) / (RATE(translations) + 1e-9), seen_collision_floor());
         fprintf(stderr, "  tlb misses K/s: el0 empty %.0f el0 conflict %.0f el1 empty %.0f el1 conflict %.0f\n",
                 RATE(tlb_miss_kind[0]) / 1e3, RATE(tlb_miss_kind[1]) / 1e3, RATE(tlb_miss_kind[2]) / 1e3, RATE(tlb_miss_kind[3]) / 1e3);
         fprintf(stderr, "  slow mem causes K/s: mmio %.0f code-page write %.0f page end %.0f tlb miss %.0f other %.0f entry-but-tag %.0f\n",
