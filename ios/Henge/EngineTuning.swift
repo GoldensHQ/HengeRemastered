@@ -121,6 +121,14 @@ enum EngineTuning {
            makes every JIT exit emit two extra instructions. To force it for
            debugging, put HV_EXIT_CHECKS=2 in Documents/henge-env.txt. */
         unsetenv("HV_EXIT_CHECKS")
+        /* HV_FASTMEM_JIT: the translator's out-of-line window check (about
+           twenty words in every memory access's slow path). The engine's
+           default is on; the C side serves the same window without it, so
+           turning it off keeps the walks away and makes the code a third
+           smaller. Unset here so a value left in the process's environment
+           cannot keep it off (apply() only sets what it has), and so
+           Documents/henge-env.txt (read below) can still ask for it. */
+        unsetenv("HV_FASTMEM_JIT")
         /* Off has to be set explicitly: the engine's own default is now 1, so
            merely unsetting the variable would leave this on. And on has to
            unset it: the variable stays in the process's environment from the
