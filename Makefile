@@ -127,8 +127,16 @@ $(B)/test_dt_fixup: tests/test_dt_fixup.c host/dt_fixup.c host/dt_fixup.h | $(B)
 $(B)/test_%: tests/test_%.c tests/%_programs.S tests/harness.S tests/harness.h $(ENGINE)
 	$(CC) $(CFLAGS) -Itests tests/test_$*.c tests/$*_programs.S tests/harness.S $(ENGINE) -o $@
 
-test: all
+test-engine: $(TESTS)
 	@ulimit -s 65520; for t in $(TESTS); do echo "== $$t"; $$t || exit 1; done # a test keeps a whole HvCpu (2 MB of TLB and more) on its stack
+.PHONY: test-engine
+
+test: all test-engine
+
+# Native vs JIT timings and code size (tests/test_bench.c); not part of `make test`.
+bench: $(B)/test_bench
+	$(B)/test_bench
+.PHONY: bench
 
 $(B):
 	mkdir -p $(B)

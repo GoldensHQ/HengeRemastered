@@ -1,0 +1,37 @@
+# Engine tests and benchmark on a real arm64 macOS runner.
+#
+# Manual only: on a private repo macOS minutes bill at 10x. Run it from
+# Actions > "Engine tests and benchmark" > Run workflow, or:
+#
+#   gh workflow run engine-tests.yml -R GoldensHQ/HengeRemastered
+#
+# `test-engine` builds and runs the instruction/block tests without `make all`
+# (which would also build hengevm and the restore stack). The benchmark runs
+# twice: the default inline indirect-branch lookup and HV_INLINE_IJC=0's
+# shared one, so the code size and timings can be compared in one log.
+
+name: Engine tests and benchmark
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out Henge
+        uses: actions/checkout@v4
+
+      - name: Build and run the engine tests
+        run: make test-engine
+
+      - name: The same tests with the shared indirect-branch lookup
+        run: HV_INLINE_IJC=0 make test-engine
+
+      - name: Benchmark (inline indirect-branch lookup)
+        run: make bench
+
+      - name: Benchmark (shared indirect-branch lookup)
+        run: HV_INLINE_IJC=0 make bench

@@ -253,16 +253,30 @@ static void put_ool(Emit *e, Ool o) {
     e->ool[e->nool++] = o;
 }
 
-/* Guest x0/x1 are saved, x0 = target = cpu->pc. Jumps to the target block
-   through the indirect-branch cache for this block's flags if it is there and
-   nobody asked the CPU to leave, else leaves for the dispatcher (which fills
-   the cache). A hit reloads guest x0 and x1, which the hash used as scratch,
-   and enters the block directly: no block has a prologue. Tags are VA ^ salt;
-   the salt changes when mappings or code do. */
+/* HV_INLINE_IJC=0: one shared lookup for every branch-reg site
+   (hv_ijc_site_thunk) instead of the ~21-word lookup at each. The site hands
+   over the flags and its guest PC; the lookup itself runs in one copy. */
+static int inline_ijc(void) {
+    static int v = -1;
+    if (v < 0) v = getenv("HV_INLINE_IJC") == NULL;
+    return v;
+}
+
+static void put_ijc_jump_shared(Emit *e, int check) {
+    put(e, 0x10000007u | 3u << 5);       /* adr x7, data (three words on) */
+    put(e, LDR_X(6, 28, HV_CPU_IJC_SITE_THUNK));
+    put(e, BR_X(6));
+    put(e, (e->flags & 0x7fffffffu) | (check ? 1u << 31 : 0));
+    put(e, 0);
+    put(e, (uint32_t)e->cur_pc);
+    put(e, (uint32_t)(e->cur_pc >> 32));
+}
+
 /* Jump to the guest VA in host x15 through the indirect-branch cache for this
    block's flags. Guest x0/x1 stay in their registers on the hit path, and
    nothing is stored: the target block just runs. A miss (or exit_req) saves
-   x0/x1 and pc and leaves for the dispatcher, which fills the cache. */
+   x0/x1 and pc and leaves for the dispatcher, which fills the cache. Tags are
+   VA ^ salt; the salt changes when mappings or code do. */
 static void put_ijc_jump(Emit *e, int check) {
     if (e->no_ijc) {
         put(e, STP_X(0, 1, 28, 0));
@@ -270,6 +284,10 @@ static void put_ijc_jump(Emit *e, int check) {
         put(e, STR_X(0, 28, HV_CPU_PC));
         put(e, LDR_X(1, 28, HV_CPU_EXIT));
         put(e, BR_X(1));
+        return;
+    }
+    if (!inline_ijc()) {
+        put_ijc_jump_shared(e, check);
         return;
     }
     int p0 = e->in_cold;

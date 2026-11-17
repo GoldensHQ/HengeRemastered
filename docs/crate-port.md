@@ -19,7 +19,7 @@ not estimates of what Henge would gain.
 | A call does not end the block: the code after the call is translated with it, as an entry of its own, and a return jumps straight into it | a return was 38% of a compile's lookups | no | `core/translate.c` `put_call` ends the block; the return goes through the dispatcher |
 | The guest's registers live in the host's registers of the same number, and the host's stack pointer points into the state block, so a table is one `SUB` away and a spill is one `STP` | 3.6% fewer instructions at translation time | no (Henge's x28 is the state pointer, and the guest's SP is the host's SP, which is the better trade) | `core/cpu.h`, `core/translate.c` `put_tlb_slot` |
 | The software TLB is four 16-byte entries (tag and delta) per page, so the tag and the address come in one load | one load instead of two per access | no (Henge's entry is 32 bytes: read tag, write tag, exec tag, addend) | `core/cpu.h` `HvTlbEntry`, `core/translate.c` `translate_mem` |
-| The indirect-branch lookup lives in a stub that the site branches to, in 32 copies, so each copy's indirect branch is predicted from the few sites that share it | a cold start of node took 8% fewer cycles, a warm one 13% | partly: Henge looks the target up inline at each site, so every site has an indirect branch of its own (better prediction, more code) | `core/translate.c` `put_ijc_jump`, `host/enter.S` `hv_xjump_thunk` |
+| The indirect-branch lookup lives in a stub that the site branches to, in 32 copies, so each copy's indirect branch is predicted from the few sites that share it | a cold start of node took 8% fewer cycles, a warm one 13% | **ported behind a knob**: by default Henge still looks the target up inline at each site (better prediction, more code); `HV_INLINE_IJC=0` branches to one `hv_ijc_site_thunk` for every site | `core/translate.c` `put_ijc_jump`, `host/enter.S` `hv_ijc_site_thunk`, `hv_xjump_thunk` |
 | A cross-page direct branch is chained behind a guard whose key is the target's address xor'd with the address space's number | gcc -O2: 8% fewer cycles | yes, with a different key: Henge compares the target page's mapping (`exec_key`) | `core/translate.c` `cross_addend`, `core/cpu.h` `hv_exec_key` |
 | The TLB's invalidation touches the entries that may hold the address, not every entry | a boot's 140 thousand invalidations had been most of its work | yes: Henge keeps a log of the slots it filled | `core/mmu.c` `hv_tlb_flush*`, `core/cpu.h` `user_fills` |
 | System registers that are plain state are read inline (the kernel reads TCR_EL1 about a million times a CPU in a compile) | part of the translator's cost | yes | `core/translate.c` `translate_sysreg_inline` |
@@ -115,6 +115,9 @@ says where those words are:
 | the indirect-branch cache lookup | ~21 | indirect branch |
 | the chain thunk call | ~8 | cross-page direct branch |
 | the exit stub | ~7 | exit |
+
+With `HV_INLINE_IJC=0` the indirect-branch row shrinks to seven words a site
+(three of code and the four-word site record) plus one shared stub.
 
 So the biggest piece is the **window check**: twenty words in the cold part of
 *every* memory access, and it can only ever serve the accesses inside the
@@ -267,11 +270,16 @@ Ranked by what crate measured, against what it would take here.
 1. **The walk cache** — done.
 2. **The indirect-branch lookup out of the hot part.** Henge looks the target
    up inline at each site (about twenty host words), crate branches to a shared
-   stub in 32 copies. The gain would be hot code size (Henge is at 16.9 host
-   words a guest instruction; crate is at 3.6 words) and better branch
-   prediction, at the cost of a jump. `HV_INLINE_XJUMP=0` already inlines the
-   lookup at every cross-page branch instead of sharing one thunk, which is the
-   other end of the same trade and can be A/B'd today.
+   stub in 32 copies. The gain is code size (Henge is at 16.9 host words a
+   guest instruction; crate is at 3.6 words): crate's 32 copies keep branch
+   prediction local, Henge's first cut has one shared stub for every site, so
+   this is a size-for-speed trade rather than a free win. Both ends are now in
+   the tree: `HV_INLINE_IJC=0` replaces each site's copy with seven words
+   (three of code and a four-word site record) and a branch to
+   `hv_ijc_site_thunk`, while the default keeps the inline lookup; the same
+   trade exists between the inline lookup and `hv_xjump_thunk` for cross-page
+   branches (`HV_INLINE_XJUMP=0`). Neither has been A/B'd on a device yet, so
+   the default stays what the measurements so far were taken with.
 3. **The guest's addresses computed at run time, the block keyed by the physical
    page.** The biggest single win for a guest that runs many processes (a
    browser), and the most invasive: every PC-relative value (ADR, ADRP, literal

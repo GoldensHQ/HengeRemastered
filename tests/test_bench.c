@@ -64,6 +64,10 @@ int main(void) {
                (unsigned long long)entries, (unsigned long long)slow, bad ? "  WRONG RESULT" : "");
         failed += bad;
     }
+    printf("code words: inline %llu, out of line %llu, literals %llu, total %llu\n",
+           (unsigned long long)m.stats.words_inline, (unsigned long long)m.stats.words_ool,
+           (unsigned long long)m.stats.words_pool,
+           (unsigned long long)(m.stats.words_inline + m.stats.words_ool + m.stats.words_pool));
     /* HV_DUMP=file: every translated block (guest VA, guest words, host words) for disassembly. */
     if (getenv("HV_DUMP")) {
         FILE *f = fopen(getenv("HV_DUMP"), "wb");

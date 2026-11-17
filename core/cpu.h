@@ -125,6 +125,7 @@ typedef struct HvCpu {
     uint64_t fm_active[2]; /* [0] EL0, [1] EL1: 1 while that level's map has any fast granule */
     uint64_t fm_hits;      /* HV_FASTMEM_TRACE: the fast path's hits */
     uint64_t fm_misses;    /* HV_FASTMEM_TRACE: the accesses that fell back to the software TLB */
+    uint64_t ijc_site_thunk; /* 0x568: hv_ijc_site_thunk, one lookup for every branch-reg site */
     /* 0x580: [0] EL0 and unprivileged accesses, [1] EL1, [2] EL1 with PSTATE.PAN set,
        so toggling PAN (the kernel does it around every user copy) flushes nothing.
        [slot][EL0, EL1, EL1 with PAN, unused]: a slot's three in one 128-byte cache line. */
@@ -262,6 +263,7 @@ typedef struct HvCpu {
 #define HV_CPU_TCR_EL1     0x4e8
 #define HV_CPU_PAR_EL1     0x4f0
 #define HV_CPU_CNTVOFF     0x4f8
+#define HV_CPU_IJC_SITE_THUNK 0x568 /* hv_ijc_site_thunk (HV_INLINE_IJC=0) */
 
 /* Indirect-branch cache: one table per block-flags value, 64K entries of 16 bytes,
    indexed by ((va ^ va >> 16) >> 2) so code at the same offset in different pages spreads out. */
@@ -289,6 +291,7 @@ _Static_assert(offsetof(HvCpu, par_el1) == HV_CPU_PAR_EL1, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, ret_tab) == HV_CPU_RET_TAB, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, gaddend) == HV_CPU_GADDEND, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, xjump_thunk) == HV_CPU_XJUMP_THUNK, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, ijc_site_thunk) == HV_CPU_IJC_SITE_THUNK, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, tpidr_el0) == HV_CPU_TPIDR_EL0, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, daif) == HV_CPU_DAIF, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, far_el1) == HV_CPU_FAR_EL1, "HvCpu layout");
