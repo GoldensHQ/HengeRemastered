@@ -6,6 +6,22 @@ Every change keeps its original author in the git history.
 
 ## Unreleased
 
+### Upstream fixes
+- Installing macOS on an iPad Pro 13-inch (M5) no longer fails before the
+  restore: the high address hold is given back when a virtual Mac starts, so
+  the guest RAM has room to fit.
+  — [Buyukcaglar](https://github.com/Buyukcaglar/Henge)
+- GPU surfaces over 64 MB are read through their page-list directory, a device
+  write into guest memory drops stale translations, and words with `0xfe` or
+  `0xff` on top are undefined for the guest, so pixels are no longer translated
+  as code (`signal 4 in translated code`).
+  — [Elvis-Luo](https://github.com/Elvis-Luo/Henge)
+- Every virtio mouse report states both axes, so the pointer no longer drifts
+  while scrolling. — [Elvis-Luo](https://github.com/Elvis-Luo/Henge)
+- The on-screen keyboard asks iOS for an ASCII-capable layout and adds a key to
+  switch the Mac's input source, so typing works with a CJK iOS keyboard.
+  — [Elvis-Luo](https://github.com/Elvis-Luo/Henge)
+
 ### First build no longer needs Husk
 - `ios/scripts/fetch_deps.sh` used to copy prebuilt libraries, StikJIT and the
   pairing library out of a built Husk checkout, and `Makefile`'s `IOS_DEPS`
