@@ -1,0 +1,52 @@
+# Fast checks for the Linux/xtool build. No macOS runner and no Apple SDK:
+# the xtool package mirrors ios/project.yml by hand, so the useful thing to
+# automate on every push is catching drift between the two copies and the
+# details the Linux build depends on (LF shebangs, the flattened icon).
+#
+# The full build is not here: xtool builds its Darwin Swift SDK from
+# Xcode.xip, which needs an Apple ID and cannot be fetched by a hosted runner.
+# Keep it local (tools/xtool/README.md) or seed ~/.swiftpm/swift-sdks from a
+# cache/artifact and add a workflow_dispatch job.
+
+name: Linux build checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch: {}
+
+concurrency:
+  group: linux-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out Henge
+        uses: actions/checkout@v4
+
+      - name: Project/xtool consistency
+        run: python3 tools/xtool/check.py
+
+      - name: Shell syntax
+        run: |
+          set -euxo pipefail
+          bash -n tools/xtool/build-engine.sh tools/xtool/env.sh
+          for f in tools/xtool/shims/*; do bash -n "$f"; done
+          bash -n ios/scripts/build_deps.sh tools/build_ios_restore.sh ci/build-stikjit.sh
+
+      - name: Python syntax
+        run: |
+          set -euxo pipefail
+          python3 -m py_compile \
+            tools/xtool/check.py tools/xtool/make_icon.py tools/update-source.py \
+            tl/tests/compare_tree.py tl/tools/tl_ios_gap.py
+
+      - name: App icon is up to date
+        run: |
+          set -euxo pipefail
+          python3 tools/xtool/make_icon.py
+          git diff --exit-code -- ios/xtool-build/AppIcon.png

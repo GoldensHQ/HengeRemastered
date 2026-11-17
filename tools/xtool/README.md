@@ -14,8 +14,11 @@ is StikJIT (needs `xcodebuild`), see "StikJIT" below.
 ## One-time setup
 
 ```bash
-# Toolchain: Swift with the Darwin SDK (xtool setup = auth + sdk)
-xtool setup                 # or: xtool sdk install  (SDK only, no Apple auth)
+# Toolchain: Swift 6.4 (swift.org) plus xtool's Darwin SDK. The SDK is derived
+# from Xcode.xip; downloading Xcode.xip needs an Apple ID, but installing the
+# SDK itself does not (xtool sdk install PATH/TO/Xcode.xip). This is the one
+# input a fresh Linux machine cannot fetch for itself.
+xtool setup                 # or: xtool sdk install --slim PATH/TO/Xcode.xip
 
 # Rust iOS standard library
 rustup target add aarch64-apple-ios
@@ -196,9 +199,14 @@ the source of truth for Xcode/macOS; `ios/Package.swift` mirrors it:
 
 ## StikJIT
 
-`ios/deps/StikJIT.xcframework/` holds a placeholder so `build_deps.sh`'s
-completeness check passes. The real framework comes from
-`ci/build-stikjit.sh` on macOS, or drop a prebuilt StikJIT 1.9.0 framework in.
+`build-engine.sh` stages a **marked** placeholder in
+`ios/deps/StikJIT.xcframework/` when there is no `xcodebuild` (Linux), so
+`build_deps.sh`'s completeness check passes. The marker is
+`.henge-placeholder`; `fetch_deps.sh` and `build_deps.sh` treat it as
+incomplete when `xcodebuild` exists, so a Mac rebuilds the real framework, and
+`package_ipa.sh` refuses to package the fake one. A prebuilt StikJIT 1.9.0
+framework dropped in by hand is never overwritten.
+
 Consequences on device: the built-in JIT helper extension is absent — JIT
 comes from StikDebug, TrollStore, a jailbreak or LocalDevVPN instead, and the
 app's "Built-in StikJIT" screens will report StikJIT missing. The
@@ -206,12 +214,35 @@ app's "Built-in StikJIT" screens will report StikJIT missing. The
 support for this kind of extension); `HengeJITMessages.swift` compiles into
 the app target regardless.
 
-## No app icon
+## App icon
 
-`Henge/AppIcon.icon` is an Icon Composer document; compiling it needs actool
-or the workflow GoldenNugget-mobile uses (compile on macOS/CI, commit the
-.car). The xtool build ships without an icon. To add one: compile the icon on
-macOS, save it as a PNG, and set `iconPath` in `ios/xtool.yml`.
+`Henge/AppIcon.icon` is an Icon Composer document, and actool (which renders
+it) is a macOS binary. `ios/xtool-build/AppIcon.png` is a 1024x1024 PNG
+flattened from the document's own layers — l1 behind l0, over its gradient
+fill — by `tools/xtool/make_icon.py` (stdlib only, no Pillow). `ios/xtool.yml`
+sets `iconPath` to it. Re-run the script after changing the icon document:
+
+```bash
+python3 tools/xtool/make_icon.py
+```
+
+## Checks and CI
+
+`python3 tools/xtool/check.py` needs no SDK or toolchain: it checks that the
+paths in `ios/xtool.yml` exist, that `ios/xtool-build/Info.plist` still matches
+`ios/Henge/Info.plist` once build settings are resolved, that `Package.swift`
+lists every glue source in `ios/Henge/Native`, that the flattened icon is
+1024x1024, and that the shims are executable with LF shebangs. It also catches
+a new glue file that was not added to the manifest. Run it before a build, or
+let `.github/workflows/linux-checks.yml` run it on every push (it also checks
+shell/Python syntax and regenerates the icon to prove it is in step).
+
+The full build is intentionally not in hosted CI: xtool builds its Darwin SDK
+from `Xcode.xip`, which an Apple-ID download on a Mac or a locally seeded
+`~/.swiftpm/swift-sdks` artifact has to provide. To add it as a manual job,
+seed that directory from a cache/release asset and run the `Build` section
+above after installing Swift 6.4, xtool, rustup with `aarch64-apple-ios`, and
+meson/ninja/pkg-config/cmake.
 
 ## Known limits
 

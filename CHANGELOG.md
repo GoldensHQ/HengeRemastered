@@ -21,6 +21,22 @@ Every change keeps its original author in the git history.
   no longer clones Husk. Build products stay in `build/ios-deps/` and
   `ios/deps/`, both gitignored.
 
+### Building on Linux
+- `tools/xtool/` builds the app on Linux with xtool and a Darwin Swift SDK.
+  `build-engine.sh` now stages the StikJIT placeholder itself: `ios/deps/` is
+  gitignored, so a fresh checkout had nothing for `build_deps.sh`'s
+  completeness check and fell through to `ci/build-stikjit.sh`, which needs
+  `xcodebuild`. The placeholder is marked, so a Mac rebuilds the real
+  framework, and `package_ipa.sh` refuses to package the fake one.
+- The app icon is no longer missing from the Linux build:
+  `tools/xtool/make_icon.py` flattens `Henge/AppIcon.icon`'s layers into
+  `ios/xtool-build/AppIcon.png`, which `ios/xtool.yml` installs. It needs no
+  Pillow or actool.
+- `tools/xtool/check.py` and `.github/workflows/linux-checks.yml` catch drift
+  between `ios/project.yml` and its xtool mirror (paths, `Info.plist`, glue
+  sources, icon size, shim shebangs) on every push. The full build stays out
+  of hosted CI: its SDK comes from `Xcode.xip`, an Apple-ID download.
+
 ### The walk cache
 - `core/mmu.c` now keeps the page-table descriptor one level above the pages for
   the regions walked last (crate's walk cache), so a walk reads one descriptor

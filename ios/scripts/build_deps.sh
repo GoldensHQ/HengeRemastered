@@ -284,6 +284,11 @@ done
 
 # 4. StikJIT.xcframework, from its own upstream (the high-address patch lives
 #    in ci/, the pinned revision in ci/build-stikjit.sh).
+#    A Linux placeholder (tools/xtool/build-engine.sh) is marked; when
+#    xcodebuild exists, drop it and build the real framework.
+if [ -f "$DEPS/StikJIT.xcframework/.henge-placeholder" ] && command -v xcodebuild >/dev/null 2>&1; then
+    rm -rf "$DEPS/StikJIT.xcframework"
+fi
 if [ ! -d "$DEPS/StikJIT.xcframework" ]; then
     echo "[build] StikJIT.xcframework (StikDebug/StikJIT 1.9.0)"
     rm -rf "$STIKJIT_ROOT"

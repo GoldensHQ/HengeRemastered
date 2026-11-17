@@ -1,6 +1,7 @@
 build/
 .DS_Store
 .workbuddy/
+__pycache__/
 # Another project's checkout, read for reference (docs/crate-port.md):
 crate/
 # xtool (Linux) build: SwiftPM cache, BSP config, staging and the app bundle

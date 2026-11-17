@@ -19,6 +19,11 @@ for f in "$DEPS/include/slirp/libslirp.h" \
 done
 [ -s "$DEPS/StikJIT.xcframework/Info.plist" ] || complete=0
 [ -s "$DEPS/StikJIT.xcframework/ios-arm64/StikJIT.framework/StikJIT" ] || complete=0
+# The Linux build stages a marked placeholder because it has no xcodebuild
+# (tools/xtool/build-engine.sh). On a Mac, replace it with the real framework.
+if [ -f "$DEPS/StikJIT.xcframework/.henge-placeholder" ] && command -v xcodebuild >/dev/null 2>&1; then
+    complete=0
+fi
 
 if ((complete)); then
     echo "iOS dependencies already present in $DEPS"

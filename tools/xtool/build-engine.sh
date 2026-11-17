@@ -31,6 +31,57 @@ source "$ROOT/tools/xtool/env.sh"
 WORK="$ROOT/build/xtool"
 XBUILD="$ROOT/ios/xtool-build"
 mkdir -p "$WORK"
+
+# build_deps.sh checks that StikJIT.xcframework is staged, but only
+# ci/build-stikjit.sh (xcodebuild) can make a real one. Linux has no
+# xcodebuild, so stage a marked placeholder before its completeness check.
+# The marker is what tells the macOS builds to rebuild the real framework:
+# fetch_deps.sh and build_deps.sh ignore it when xcodebuild exists.
+ensure_stikjit_placeholder() {
+    command -v xcodebuild >/dev/null 2>&1 && return 0
+    local fw="$ROOT/ios/deps/StikJIT.xcframework"
+    local bin="$fw/ios-arm64/StikJIT.framework/StikJIT"
+    if [ -s "$fw/Info.plist" ] && [ -s "$bin" ]; then
+        return 0 # real framework or an earlier placeholder; never overwrite it
+    fi
+    echo "=== 0b. StikJIT placeholder (xcodebuild is unavailable) ==="
+    rm -rf "$fw"
+    mkdir -p "$fw/ios-arm64/StikJIT.framework"
+    cat > "$fw/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AvailableLibraries</key>
+	<array>
+		<dict>
+			<key>LibraryIdentifier</key>
+			<string>ios-arm64</string>
+			<key>LibraryPath</key>
+			<string>StikJIT.framework</string>
+			<key>SupportedArchitectures</key>
+			<array>
+				<string>arm64</string>
+			</array>
+			<key>SupportedPlatform</key>
+			<string>ios</string>
+		</dict>
+	</array>
+	<key>CFBundlePackageType</key>
+	<string>XFWK</string>
+	<key>XCFrameworkFormatVersion</key>
+	<string>1.0</string>
+</dict>
+</plist>
+PLIST
+    cat > "$bin" <<'TXT'
+StikJIT is not built on Linux: ci/build-stikjit.sh needs xcodebuild.
+This placeholder is not code. The xtool build does not embed it.
+TXT
+    : > "$fw/.henge-placeholder"
+    echo "    $fw"
+}
+
 # Both scripts compute ROOT from $0; the copies hardcode it instead, so they
 # can live anywhere (the originals sit one and two levels below the root).
 # build_ios_restore.sh is zsh in the repo (CRLF + one ${f:h} modifier); its
@@ -40,6 +91,8 @@ mkdir -p "$WORK"
 chmod +x "$WORK/build_deps.sh" "$WORK/build_ios_restore.sh"
 
 native() {
+    ensure_stikjit_placeholder
+
     echo "=== 1. iOS dependencies (build_deps.sh) ==="
     bash "$WORK/build_deps.sh"
 

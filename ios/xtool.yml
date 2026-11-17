@@ -4,6 +4,9 @@ bundleID: com.henge.app
 deploymentTarget: 17.0
 infoPath: xtool-build/Info.plist
 entitlementsPath: Henge/Henge.entitlements
+# Flattened from Henge/AppIcon.icon by tools/xtool/make_icon.py: actool
+# (Icon Composer) is a macOS binary and cannot run in this build.
+iconPath: xtool-build/AppIcon.png
 resources:
     - Henge/Resources/henge-jit.js
     - Henge/Resources/legal

@@ -12,6 +12,12 @@ TROLLSTORE=false
 OUT="${HENGE_IPA_OUT:-$HOME/Desktop/Henge.ipa}" # HENGE_IPA_OUT: somewhere else (a trial build that must not replace the one on the Desktop)
 [ "$TROLLSTORE" = true ] && OUT="$HOME/Desktop/Henge.tipa"
 "$IOS/scripts/fetch_deps.sh" # no-op when ios/deps is complete; builds from upstream otherwise
+# fetch_deps.sh replaces the Linux placeholder on a Mac; if it is still here,
+# this is not a Mac and the bundle would carry a fake framework.
+if [ -f "$IOS/deps/StikJIT.xcframework/.henge-placeholder" ]; then
+    echo "==> ios/deps/StikJIT.xcframework is the Linux placeholder: build the real StikJIT with xcodebuild first" >&2
+    exit 1
+fi
 cd "$IOS"
 xcodegen generate >/dev/null
 DD="$IOS/build/DerivedData"

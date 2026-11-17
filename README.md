@@ -103,6 +103,11 @@ That produces `~/Desktop/Henge.ipa`, and `package_ipa.sh --trollstore` writes `H
 
 `make` builds the engine for the Mac, `build/hengevm`, and `make test` runs its tests.
 
+On Linux, `tools/xtool/` builds the same sources with [xtool](https://xtool.sh)
+instead of Xcode: see [tools/xtool/README.md](tools/xtool/README.md). It needs a
+Darwin Swift SDK, which xtool builds from `Xcode.xip`; everything after that is
+cross-compiled locally, including the engine and the restore stack.
+
 ## Licence
 
 GPL-2.0-or-later. Henge compiles in usbmuxd (GPLv2 or GPLv3) and code from Husk (GPL-2.0-or-later), so the shipped binary is a combined GPL work. It cannot go on the App Store. See [docs/licensing.md](docs/licensing.md).
