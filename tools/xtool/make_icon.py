@@ -8,10 +8,12 @@ linear gradient fill and writes a plain 1024x1024 RGBA PNG for ios/xtool.yml.
 No third-party libraries: PNG is decoded/encoded with zlib + the filter rules
 (RFC 2083). Run from the repository root:
 
-    python3 tools/xtool/make_icon.py
+    python3 tools/xtool/make_icon.py           # rewrite the PNG
+    python3 tools/xtool/make_icon.py --check   # fail if it is stale (pixels)
 """
 import json
 import struct
+import sys
 import zlib
 from pathlib import Path
 
@@ -126,6 +128,18 @@ def main():
                     out[i + c] = int(layer[i + c] * a + out[i + c] * (1.0 - a) + 0.5)
 
     target = root / "ios/xtool-build/AppIcon.png"
+    if "--check" in sys.argv[1:]:
+        # Compare pixels, not file bytes: zlib's output differs between
+        # versions (Fedora's and Ubuntu's produce different sizes for the
+        # same image), and the PNG's bytes are not what the app shows.
+        if not target.is_file():
+            raise SystemExit(f"{target.relative_to(root)}: missing; run tools/xtool/make_icon.py")
+        cw, ch, current = read_png(target)
+        if (cw, ch) != (w, h) or bytes(current) != bytes(out):
+            raise SystemExit(f"{target.relative_to(root)}: stale; run tools/xtool/make_icon.py")
+        print(f"{target.relative_to(root)}: up to date ({w}x{h})")
+        return
+
     target.parent.mkdir(parents=True, exist_ok=True)
     write_png(target, w, h, out)
     print(f"wrote {target.relative_to(root)} ({w}x{h}, {target.stat().st_size} bytes)")

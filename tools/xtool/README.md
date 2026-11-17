@@ -223,8 +223,13 @@ fill — by `tools/xtool/make_icon.py` (stdlib only, no Pillow). `ios/xtool.yml`
 sets `iconPath` to it. Re-run the script after changing the icon document:
 
 ```bash
-python3 tools/xtool/make_icon.py
+python3 tools/xtool/make_icon.py           # rewrite the PNG
+python3 tools/xtool/make_icon.py --check   # pixel comparison, used by CI
 ```
+
+The check compares decoded pixels rather than file bytes, because zlib's
+compressed output differs between versions (the same image can be 43445 bytes
+on Ubuntu and 43464 on Fedora).
 
 ## Checks and CI
 
@@ -235,7 +240,7 @@ lists every glue source in `ios/Henge/Native`, that the flattened icon is
 1024x1024, and that the shims are executable with LF shebangs. It also catches
 a new glue file that was not added to the manifest. Run it before a build, or
 let `.github/workflows/linux-checks.yml` run it on every push (it also checks
-shell/Python syntax and regenerates the icon to prove it is in step).
+shell/Python syntax and compares the icon's pixels to prove it is in step).
 
 The full build is intentionally not in hosted CI: xtool builds its Darwin SDK
 from `Xcode.xip`, which an Apple-ID download on a Mac or a locally seeded
