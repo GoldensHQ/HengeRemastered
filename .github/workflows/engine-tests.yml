@@ -34,9 +34,13 @@ jobs:
       - name: Benchmark (inline vs shared, interleaved)
         run: |
           make build/test_bench
-          for i in 1 2 3 4 5; do
-            echo "===== round $i: inline ====="
-            build/test_bench
-            echo "===== round $i: shared ====="
-            HV_INLINE_IJC=0 build/test_bench
+          for i in 1 2 3; do
+            for mode in inline shared shared inline; do
+              echo "===== round $i: $mode ====="
+              if [ "$mode" = shared ]; then
+                HV_INLINE_IJC=0 build/test_bench
+              else
+                build/test_bench
+              fi
+            done
           done
