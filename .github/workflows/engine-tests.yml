@@ -6,9 +6,10 @@
 #   gh workflow run engine-tests.yml -R GoldensHQ/HengeRemastered
 #
 # `test-engine` builds and runs the instruction/block tests without `make all`
-# (which would also build hengevm and the restore stack). The benchmark runs
-# twice: the default inline indirect-branch lookup and HV_INLINE_IJC=0's
-# shared one, so the code size and timings can be compared in one log.
+# (which would also build hengevm and the restore stack). The benchmark then
+# alternates the default inline indirect-branch lookup and HV_INLINE_IJC=0's
+# shared one, five rounds of each, so runner drift hits both modes alike and
+# the code size and timings can be compared in one log.
 
 name: Engine tests and benchmark
 
@@ -30,8 +31,12 @@ jobs:
       - name: The same tests with the shared indirect-branch lookup
         run: HV_INLINE_IJC=0 make test-engine
 
-      - name: Benchmark (inline indirect-branch lookup)
-        run: make bench
-
-      - name: Benchmark (shared indirect-branch lookup)
-        run: HV_INLINE_IJC=0 make bench
+      - name: Benchmark (inline vs shared, interleaved)
+        run: |
+          make build/test_bench
+          for i in 1 2 3 4 5; do
+            echo "===== round $i: inline ====="
+            build/test_bench
+            echo "===== round $i: shared ====="
+            HV_INLINE_IJC=0 build/test_bench
+          done
