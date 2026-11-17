@@ -22,6 +22,17 @@ Every change keeps its original author in the git history.
   switch the Mac's input source, so typing works with a CJK iOS keyboard.
   — [Elvis-Luo](https://github.com/Elvis-Luo/Henge)
 
+### Rosetta 2 (Intel Mac apps)
+- The engine now emulates what macOS checks before it runs an x86_64 binary, and
+  what Rosetta 2's translated code relies on: the AIDR bits for TSO and Apple's
+  x86 flags, plus FEAT_AFP passed through from the host when it has it. Threads
+  with `ACTLR_EL1.EnTSO` get total-store-order memory accesses, threads with
+  `EnAPFLG` get x86's PF and AF in NZCV bits 26 and 27, and snapshots keep them.
+  Intel apps still need an M4-family host (FEAT_AFP); elsewhere macOS keeps
+  refusing x86_64 binaries. `tests/test_apf` covers the flag rules.
+  — [Elvis-Luo](https://github.com/Elvis-Luo/Henge) (upstream PR #206); see
+  `docs/rosetta.md`
+
 ### First build no longer needs Husk
 - `ios/scripts/fetch_deps.sh` used to copy prebuilt libraries, StikJIT and the
   pairing library out of a built Husk checkout, and `Makefile`'s `IOS_DEPS`
