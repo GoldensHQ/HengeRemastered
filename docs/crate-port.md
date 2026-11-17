@@ -279,7 +279,13 @@ Ranked by what crate measured, against what it would take here.
    `hv_ijc_site_thunk`, while the default keeps the inline lookup; the same
    trade exists between the inline lookup and `hv_xjump_thunk` for cross-page
    branches (`HV_INLINE_XJUMP=0`). Neither has been A/B'd on a device yet, so
-   the default stays what the measurements so far were taken with.
+   the default stays what the measurements so far were taken with. The engine
+   benchmark's first numbers for `HV_INLINE_IJC=0`: 845 translated host words
+   against 965 (12% fewer; 22% on the `BR` loop), with that loop 7-10% slower
+   through the JIT and the shapes without indirect branches moving by a few
+   percent either way (the runner's noise). A device run decides the default;
+   crate's 32 copies, which keep each copy's indirect branch predicted from few
+   sites, are the next step if one shared stub turns out to cost too much.
 3. **The guest's addresses computed at run time, the block keyed by the physical
    page.** The biggest single win for a guest that runs many processes (a
    browser), and the most invasive: every PC-relative value (ADR, ADRP, literal
