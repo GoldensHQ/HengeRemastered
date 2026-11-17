@@ -51,6 +51,7 @@ enum GuestMemory {
             .volumeAvailableCapacityForImportantUsage ?? 0
         let t1 = Date()
         let room = free > 0 ? UInt64(max(free - (2 << 30), 0)) >> 20 : UInt64.max
+        henge_ios_release_high_room() // held from launch for a Mac app's allocators; a virtual Mac's RAM goes there instead
         let reach = henge_largest_mapping_mb()
         let t2 = Date()
         let ram = min(UInt64(mac.ramMB), room, reach > 512 ? reach - 512 : 0) / 512 * 512
