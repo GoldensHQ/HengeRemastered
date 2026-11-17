@@ -33,6 +33,7 @@ int main(void) {
     static HvMachine m;
     if (hv_machine_init(&m, 4 << 20) != 0) return 1;
     m.chain = 1;
+    m.stats_interval = 1; /* the translated-word counters are gated on it; nothing prints in a run this short */
     hv_machine_add_ram(&m, (uint64_t)(uintptr_t)bench_programs_begin, bench_programs_finish - bench_programs_begin,
                        (void *)bench_programs_begin, 1);
     uint8_t *stack = aligned_alloc(16384, 65536);
@@ -46,6 +47,7 @@ int main(void) {
         seed_cpu(&init, i + 1, sp);
         double tn = 1e9, tj = 1e9;
         uint64_t entries = 0, slow = 0;
+        uint64_t i0 = m.stats.words_inline, o0 = m.stats.words_ool, p0 = m.stats.words_pool;
         for (int k = 0; k < 5; k++) {
             double t0 = now_ms();
             native = init;
@@ -62,8 +64,16 @@ int main(void) {
         int bad = i != 1 && (native.x[0] != jit.x[0] || native.x[5] != jit.x[5]); /* bench_mem's results depend on the buffer's earlier contents */
         printf("%-15s native %7.3f ms  jit %7.3f ms  %5.2fx  (%llu dispatcher entries, %llu slow loads/stores)%s\n", p->name, tn, tj, tj / tn,
                (unsigned long long)entries, (unsigned long long)slow, bad ? "  WRONG RESULT" : "");
+        printf("  translated: %llu hot, %llu out of line, %llu literals (host words)\n",
+               (unsigned long long)(m.stats.words_inline - i0),
+               (unsigned long long)(m.stats.words_ool - o0),
+               (unsigned long long)(m.stats.words_pool - p0));
         failed += bad;
     }
+    printf("code words: inline %llu, out of line %llu, literals %llu, total %llu\n",
+           (unsigned long long)m.stats.words_inline, (unsigned long long)m.stats.words_ool,
+           (unsigned long long)m.stats.words_pool,
+           (unsigned long long)(m.stats.words_inline + m.stats.words_ool + m.stats.words_pool));
     /* HV_DUMP=file: every translated block (guest VA, guest words, host words) for disassembly. */
     if (getenv("HV_DUMP")) {
         FILE *f = fopen(getenv("HV_DUMP"), "wb");

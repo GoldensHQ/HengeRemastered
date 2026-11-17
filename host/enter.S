@@ -42,6 +42,7 @@
     .globl _hv_helper_thunk
     .globl _hv_chain_thunk
     .globl _hv_ijc_thunk
+    .globl _hv_ijc_site_thunk
     .globl _hv_xjump_thunk
     .globl _hv_fp_enter
     .globl _hv_fp_leave
@@ -336,6 +337,92 @@ _hv_ijc_thunk:
 1:  ldr x15, [x28, #CPU_REFILL_RET]
     add x15, x15, #4
     ret x15
+
+// hv_ijc_site_thunk: HV_INLINE_IJC=0's shared indirect-branch lookup. x15 = the
+// target VA, x7 = the site's data: .word flags (bit 31: check exit_req first),
+// .word 0, .word the branch's guest PC low, .word its high half (for --stats).
+// A hit enters the target block with guest x0/x1 live; a miss goes through
+// hv_ijc_resolve and then out to the dispatcher, as the inline copy in
+// put_ijc_jump does.
+_hv_ijc_site_thunk:
+    ldr w6, [x7]
+    tbz w6, #31, 2f
+    ldr w6, [x28, #CPU_EXIT_REQ]
+    cbnz w6, 9f
+2:  str x7, [x28, #CPU_REFILL_RET]
+    ldr w6, [x7]                  // the flags
+    mov x7, x15                   // the target
+    and x15, x6, #1
+    add x15, x28, x15, lsl #3
+    ldr x15, [x15, #CPU_IJC_SALT]
+    eor x7, x7, x15               // the tag
+    and x15, x6, #15
+    add x15, x28, x15, lsl #3
+    ldr x15, [x15, #CPU_IJC_TAB]  // this flags value's table
+    eor x6, x7, x7, lsr #16
+    eor x6, x6, x7, lsr #46
+    ubfx x6, x6, #2, #(IJC_BITS - 1)
+    add x6, x15, x6, lsl #5       // the set: two entries
+    ldr x15, [x6]
+    eor x15, x15, x7
+    cbnz x15, 6f
+    ldr x6, [x6, #8]
+    br x6
+6:  ldr x15, [x6, #16]
+    eor x15, x15, x7
+    cbnz x15, 7f
+    ldr x6, [x6, #24]
+    br x6
+7:  // a miss: x7 is the tag; the salt turns it back into the VA
+    ldr x6, [x28, #CPU_REFILL_RET]
+    ldr w15, [x6]
+    and x15, x15, #1
+    add x15, x28, x15, lsl #3
+    ldr x15, [x15, #CPU_IJC_SALT]
+    eor x7, x7, x15               // the target VA
+    str x7, [x28, #0x130]         // spill[3]: free at a block's end
+    str x30, [x28, #240]
+    stp x0, x1, [x28, #0]
+    SAVE_X2_X29
+    mrs x15, nzcv
+    str x15, [x28, #CPU_NZCV]
+    mov x15, sp
+    str x15, [x28, #CPU_SP]
+    ldr x15, [x28, #CPU_HOST_SP]
+    mov sp, x15
+    mov x0, x28
+    mov x1, x7
+    ldr w2, [x6]
+    and w2, w2, #0x7fffffff
+    bl _hv_ijc_resolve
+    mov x6, x0
+    ldr x0, [x28, #CPU_SP]
+    mov sp, x0
+    ldr x0, [x28, #CPU_NZCV]
+    msr nzcv, x0
+    LOAD_X1_X30
+    ldr x0, [x28, #0]
+    ldr x7, [x28, #0x130]
+    cbz x6, 8f
+    isb                           // a block found in the hash may be one another CPU just wrote
+    br x6
+8:  stp x0, x1, [x28, #0]
+    str x7, [x28, #CPU_PC]
+    ldr x6, [x28, #CPU_REFILL_RET]
+    ldr w1, [x6, #8]
+    ldr w6, [x6, #12]
+    orr x6, x1, x6, lsl #32       // the branch's guest PC, for --stats (read as words: no alignment needed)
+    str x6, [x28, #CPU_MISS_SITE]
+    ldr x1, [x28, #CPU_EXIT]
+    br x1
+9:  stp x0, x1, [x28, #0]         // exit_req: leave with pc = the target
+    str x15, [x28, #CPU_PC]
+    ldr w6, [x7, #8]
+    ldr w1, [x7, #12]
+    orr x6, x6, x1, lsl #32
+    str x6, [x28, #CPU_MISS_SITE]
+    ldr x1, [x28, #CPU_EXIT]
+    br x1
 
 // hv_xjump_thunk: a direct branch to another page that is not chained, looked
 // up in the indirect-branch cache here instead of in the block (one copy of the

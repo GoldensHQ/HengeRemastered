@@ -187,6 +187,20 @@ Based on upstream `main` at b744a78.
   (the m4 fork's Xcode 16 changes, which remove them, are left out).
 - Display name back to *Henge*; version 0.2.0 (100) so sideloading stores treat it as an update.
 
+### Engine tests and benchmarks
+- `make test-engine` builds and runs the instruction/block tests without `make all`
+  (no host emulator or restore stack), and `make bench` times the benchmark shapes
+  natively and through the JIT and prints the translated code size.
+- `.github/workflows/engine-tests.yml` runs both on an arm64 macOS runner, manually:
+  once with the default inline indirect-branch lookup and once with `HV_INLINE_IJC=0`.
+- `HV_INLINE_IJC=0` branches to one shared `hv_ijc_site_thunk` instead of emitting
+  the ~21-word indirect-branch lookup at every site. On the engine benchmark it
+  makes the translated code 12% smaller in all (845 host words against 965; 22%
+  on a loop that calls through `BR`), at the cost of a longer hit path: that
+  loop ran 7-10% slower through the JIT, while the shapes without indirect
+  branches moved by a few percent either way, which is the runner's noise. The
+  default stays inline until this is measured on a device.
+
 ### Not included
 - `HV_GROUPS` (grouped memory accesses): upstream measured it no faster and it fills the JIT
   region sooner.
