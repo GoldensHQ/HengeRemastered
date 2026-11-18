@@ -39,6 +39,29 @@ interpreter" to the kernel. The rest of the repo keeps its CRLF.
 
 ## Build
 
+One command does everything — preflight checks, the fixable setup steps, the
+project's consistency check, and the build itself:
+
+```bash
+./tools/xtool/build.sh                 # -> ios/xtool/Henge.app
+./tools/xtool/build.sh --ipa           # release .ipa (ad-hoc signed)
+./tools/xtool/build.sh --ipa --sign    # device-signed .ipa (needs `xtool auth`)
+./tools/xtool/build.sh --ipa --sign --install   # ... then install to the phone
+./tools/xtool/build.sh --preflight     # checks + setup repairs only
+```
+
+`--ipa`/`--sign` only change what `xtool dev build` outputs; installing to a
+device is xtool's separate `xtool install` command, which `--install` chains
+after the build (it implies `--ipa` and requires `--sign`).
+
+It repairs what needs no root (meson venv, `rustup target add
+aarch64-apple-ios`, the flattened icon PNG), reports what it cannot fix (a
+missing xtool, Swift toolchain or Darwin SDK) with the exact command, then
+hands over to build-engine.sh. Any other argument (`--native`, `--merge`,
+`--sync`, xtool's own flags) is forwarded to it.
+
+The individual stages, if you want them separately:
+
 ```bash
 source tools/xtool/env.sh
 ./tools/xtool/build-engine.sh            # deps + engine + merge + app
