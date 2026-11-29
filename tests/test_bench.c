@@ -74,6 +74,15 @@ int main(void) {
            (unsigned long long)m.stats.words_inline, (unsigned long long)m.stats.words_ool,
            (unsigned long long)m.stats.words_pool,
            (unsigned long long)(m.stats.words_inline + m.stats.words_ool + m.stats.words_pool));
+    if (getenv("HV_DUMP_STATS")) {
+        const char *names[8] = {"exits", "memory", "syscalls", "sysregs", "group copies", "group stubs", "window checks", "branch lookups"};
+        uint64_t sum = 0;
+        for (int k = 0; k < 8; k++) sum += m.stats.ool_words[k];
+        for (int k = 0; k < 8; k++)
+            fprintf(stderr, "  cold: %-14s %6llu (%4.1f%%)\n", names[k], (unsigned long long)m.stats.ool_words[k],
+                    sum ? 100.0 * (double)m.stats.ool_words[k] / (double)sum : 0.0);
+        fprintf(stderr, "  cold: %-14s %6llu\n", "total", (unsigned long long)sum);
+    }
     /* HV_DUMP=file: every translated block (guest VA, guest words, host words) for disassembly. */
     if (getenv("HV_DUMP")) {
         FILE *f = fopen(getenv("HV_DUMP"), "wb");

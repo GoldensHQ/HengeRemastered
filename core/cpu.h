@@ -151,6 +151,10 @@ typedef struct HvCpu {
        (snapshots check them) stay. */
     uint8_t apf_p;
     uint8_t apf_a;
+    /* 0x578: hv_slow_thunk, the shared slow path of a memory access
+       (HV_INLINE_SLOW=0). It sits in the padding before the TLB, so the
+       layout assertions below keep the TLB at its fixed 0x580 offset. */
+    uint64_t slow_thunk;
     /* 0x580: [0] EL0 and unprivileged accesses, [1] EL1, [2] EL1 with PSTATE.PAN set,
        so toggling PAN (the kernel does it around every user copy) flushes nothing.
        [slot][EL0, EL1, EL1 with PAN, unused]: a slot's three in one 128-byte cache line. */
@@ -291,6 +295,7 @@ typedef struct HvCpu {
 #define HV_CPU_IJC_SITE_THUNK 0x568 /* hv_ijc_site_thunk (HV_INLINE_IJC=0) */
 #define HV_CPU_APF_P       0x570
 #define HV_CPU_APF_A       0x571
+#define HV_CPU_SLOW_THUNK  0x578 /* hv_slow_thunk (HV_INLINE_SLOW=0) */
 
 /* Indirect-branch cache: one table per block-flags value, 64K entries of 16 bytes,
    indexed by ((va ^ va >> 16) >> 2) so code at the same offset in different pages spreads out. */
@@ -344,6 +349,7 @@ _Static_assert(offsetof(HvCpu, fm_active) == HV_CPU_FM_ACTIVE, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, fm_hits) == HV_CPU_FM_HITS, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, fm_misses) == HV_CPU_FM_MISSES, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, apf_p) == HV_CPU_APF_P && offsetof(HvCpu, apf_a) == HV_CPU_APF_A, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, slow_thunk) == HV_CPU_SLOW_THUNK, "HvCpu layout");
 _Static_assert(HV_IJC_TABLES == 16, "ijc_tab has one pointer per table");
 _Static_assert(sizeof(HvTlbEntry) == 32, "TLB entries are indexed with lsl #5");
 

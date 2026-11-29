@@ -817,13 +817,13 @@ static void print_stats(HvCpu *cpu, int force) {
             /* What fills the out-of-line part: it is most of the code, and the
                code cache filling up is what makes the guest translate again. */
             double ow = 0;
-            for (int k = 0; k < 7; k++) ow += RATE(ool_words[k]);
+            for (int k = 0; k < 8; k++) ow += RATE(ool_words[k]);
             ow += 1e-9;
-            fprintf(stderr, "  out-of-line words: exits %.0f%%, memory %.0f%%, syscalls %.0f%%, sysregs %.0f%%, group copies %.0f%%, group stubs %.0f%%, window checks %.0f%%"
+            fprintf(stderr, "  out-of-line words: exits %.0f%%, memory %.0f%%, syscalls %.0f%%, sysregs %.0f%%, group copies %.0f%%, group stubs %.0f%%, window checks %.0f%%, branch lookups %.0f%%"
                             " (%.0fK/s of %.0fK/s)\n",
                     100 * RATE(ool_words[0]) / ow, 100 * RATE(ool_words[1]) / ow, 100 * RATE(ool_words[2]) / ow,
                     100 * RATE(ool_words[3]) / ow, 100 * RATE(ool_words[4]) / ow, 100 * RATE(ool_words[5]) / ow,
-                    100 * RATE(ool_words[6]) / ow,
+                    100 * RATE(ool_words[6]) / ow, 100 * RATE(ool_words[7]) / ow,
                     ow / 1e3, RATE(words_ool) / 1e3);
         }
         fprintf(stderr, "  new code pages %.0f/s; waits: tlbi acks %.0f/s %.1f%%, device lock %.0f/s %.1f%%, translation lock %.0f/s %.1f%% (of one CPU)\n",

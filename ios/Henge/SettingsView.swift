@@ -19,6 +19,7 @@ struct SettingsView: View {
     @AppStorage(EngineTuning.fastmemTraceKey) private var fastmemTrace = true
     @AppStorage(EngineTuning.fastmemPickKey) private var fastmemPick = false
     @AppStorage(EngineTuning.fastmemJitKey) private var fastmemJit = false
+    @AppStorage(EngineTuning.sharedSlowKey) private var sharedSlow = false
     @AppStorage(EngineTuning.warmReclaimKey) private var warmReclaim = false
     @AppStorage(EngineTuning.bootFastKey) private var bootFast = false
     @AppStorage(EngineTuning.fastmemRecoverKey) private var fastmemRecover = false
@@ -157,6 +158,9 @@ struct SettingsView: View {
                     Toggle("Busiest fastmem window (experimental)", isOn: $fastmemPick)
                     Toggle("Window check in the JIT code (experimental)", isOn: $fastmemJit)
                     Text("The translator's own check for the linear-window fast path: about twenty words in the cold part of every memory access. Off leaves it out of the code, which makes the blocks a fifth smaller (the device log: 20.5 host words a guest instruction with it, 15.9 without) so the code cache fills later and the guest translates less, while the engine still serves the window from the same map on the C side, so a miss on a verified page still skips the walk. The window covered a region the guest hardly used on the iPad, so the check was code for nothing. Off by default; the engine's own default is on. Changes apply the next time a Mac starts.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("One shared memory slow path (experimental)", isOn: $sharedSlow)
+                    Text("The slow path of a memory access (the exact recheck of a page's last bytes, the TLB refill and the helper call) as one copy in the host instead of one per access. Each access's cold site is eight words instead of fifteen, so the blocks are a few percent smaller and the code cache fills later; the slow path itself takes a little longer, and it is rare. Off by default; the engine's own default is on. Changes apply the next time a Mac starts.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Prewarm hot blocks after a flush (experimental)", isOn: $warmReclaim)
                     Toggle("Lighter boot display (experimental)", isOn: $bootFast)

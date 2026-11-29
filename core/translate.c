@@ -38,10 +38,11 @@ enum { OOL_EXIT, OOL_SLOW, OOL_SYS, OOL_MRS, OOL_GROUP };
 /* Which counter of HvStats.ool_words each kind of out-of-line piece goes to:
    the exits, the memory slow paths, the system calls, the system registers,
    the grouped accesses' plain copies (they are in the hot part, but they are
-   the groups' price), their stubs, and the window check that sits in front of
+   the groups' price), their stubs, the window check that sits in front of
    a memory slow path (counted apart: it is the one piece that can be left
-   out of the code, see HV_FASTMEM_JIT). */
-enum { OOL_SLOT_EXIT, OOL_SLOT_SLOW, OOL_SLOT_SYS, OOL_SLOT_MRS, OOL_SLOT_COPY, OOL_SLOT_GROUP, OOL_SLOT_FMCHECK };
+   out of the code, see HV_FASTMEM_JIT), and the indirect branches' lookups
+   (they sit in the cold part too, and they are a third of it). */
+enum { OOL_SLOT_EXIT, OOL_SLOT_SLOW, OOL_SLOT_SYS, OOL_SLOT_MRS, OOL_SLOT_COPY, OOL_SLOT_GROUP, OOL_SLOT_FMCHECK, OOL_SLOT_IJC };
 static const uint8_t ool_slot[5] = {OOL_SLOT_EXIT, OOL_SLOT_SLOW, OOL_SLOT_SYS, OOL_SLOT_MRS, OOL_SLOT_GROUP};
 
 typedef struct {
@@ -97,7 +98,7 @@ typedef struct {
     uint32_t nfix;
     Ool ool[MAX_OOL];
     uint32_t nool;
-    uint32_t ool_words[7]; /* the words the cold part took, by what put them there */
+    uint32_t ool_words[8]; /* the words the cold part took, by what put them there */
     uint32_t ool_fm_words; /* of them, the window check in front of a memory slow path */
     struct { uint32_t slot, at, flags, stub, cond_at; uint64_t target; uint8_t cold, stub_cold, has_cond; } site[MAX_OOL]; /* chainable exits: their slot, the B chaining patches, its stub, where to; the hot part's conditional branch to it if chaining may patch that too */
     int site_direct;    /* the exit just written needs nothing done before its B: no check, no restores */
@@ -2063,15 +2064,58 @@ static uint32_t link_site(Emit *e, uint32_t at) {
    to is in the hot one. The words it takes are counted by kind (see
    OolSlot): the cold part is most of the code (61% on the device), so what
    fills it is worth knowing. */
+/* HV_INLINE_SLOW=0: the memory slow path (the recheck, the TLB refill and the
+   helper call) is one copy in the host (hv_slow_thunk), and each access's
+   site is eight words instead of fifteen. The stub computes the TLB entry's
+   address itself, so it needs the table-major layout, and it uses the free
+   scratch registers (x6, x7, x15), which are the block's A, T and U (with
+   HV_K_TEST3 off, they always are). */
+static int shared_slow(void) {
+    if (hv_knob[HV_K_INLINESLOW]) return 0;
+    if (!hv_knob[HV_K_RECHECK]) return 0; /* the stub's recheck is the point of it */
+    if (!hv_tlb_tmajor) return 0;
+    if (hv_knob[HV_K_TEST3]) return 0;
+    return 1;
+}
+
+/* The shared slow path's site: eight words (see hv_slow_thunk). The helper's
+   info is in the pool, as in the inline path. */
+static void emit_slow_shared(Emit *e, Ool *o) {
+    if (o->addr != 6) put(e, MOV_X(6, o->addr));   /* the address (x6 is the block's A) */
+    put(e, STR_X(30, 28, HV_CPU_X(30)));            /* the guest's x30 (the blr writes it) */
+    uint32_t info = e->npool;
+    e->pool[info] = o->pc;
+    e->pool[info + 1] = (uint64_t)o->insn | (uint64_t)(HV_OP_MEM | o->rflags << 8) << 32;
+    e->npool += 2;
+    e->fix[e->nfix++] = (LitFix){e->n, FIX_ADR, info, (uint8_t)(e->in_cold && !e->flat)};
+    put(e, 0x1000000fu);                            /* adr x15, info */
+    put(e, LDR_X(7, 28, HV_CPU_SLOW_THUNK));
+    put(e, BLR_X(7));
+    put(e, B_OP);
+    plink(e, e->n - 1, 1, o->join, 0);              /* the helper did the access */
+    put(e, B_OP);
+    plink(e, e->n - 1, 1, o->at + 1, 0);            /* the recheck passed: the access runs again */
+    put(e, B_OP);
+    plink(e, e->n - 1, 1, o->retry, 0);             /* the TLB was refilled: the access runs again */
+}
+
 static void emit_ool_one(Emit *e, Ool *o) {
-        int refill = o->kind == OOL_SLOW && o->rflags;
-        uint32_t retry = o->retry;
-        if (refill && !e->flat) { /* the refill's way back counts words, so a word near it to go on from */
-            retry = e->n;
-            put(e, B_OP);
-            plink(e, retry, 1, o->retry, 0);
-        }
-        uint32_t site_at = link_site(e, o->at);
+    int refill = o->kind == OOL_SLOW && o->rflags;
+    uint32_t retry = o->retry;
+    /* The shared slow path takes the site over: it has its own layout, and
+       the window check in front of the refill (HV_FASTMEM_JIT) has no room
+       there, so a site with one keeps the inline path. */
+    int shared = refill && !o->fm_cold && shared_slow();
+    if (refill && !e->flat && !shared) { /* the refill's way back counts words, so a word near it to go on from */
+        retry = e->n;
+        put(e, B_OP);
+        plink(e, retry, 1, o->retry, 0);
+    }
+    uint32_t site_at = link_site(e, o->at);
+    if (shared) {
+        emit_slow_shared(e, o);
+        return;
+    }
         if (o->recheck) { /* the fast check refuses a page's last 15 bytes: check exactly, and go back if it fits */
             put(e, LDR_X(o->u, o->t, o->tag_off));
             put(e, SUB_X(o->u, o->addr, o->u));
@@ -2328,6 +2372,7 @@ static int translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32
     plan_groups(e, code, max, b->va);
     uint32_t i = 0;
     int ended = 0;
+    uint32_t cold0 = e->other_n; /* the cold part's words so far */
     while (i < max && !ended) {
         uint64_t pc = b->va + 4ull * i;
         if (i > 0 && (pc == m->stop_pc || pc == m->stop_pc2)) break; /* so the dispatcher sees stop_pc at a block start */
@@ -2347,6 +2392,11 @@ static int translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32
     }
     if (!ended) put_branch_exit(e, b->va + 4ull * i, 1);
     b->ninsns = i;
+    /* The branches' cold words: the indirect branches' lookups, the returns'
+       miss paths and the exits' stubs. They sit in the cold part while the
+       instructions are translated, so they are not one of the out-of-line
+       pieces below (those are written after this). */
+    e->ool_words[OOL_SLOT_IJC] += e->other_n - cold0;
     uint32_t inline_words = e->n;
     if (!e->nogroup && e->ngrp && emit_group_copies(e, code, b->va, i) != 0) return -1;
     uint32_t copy_words = e->n - inline_words; /* the groups' plain copies (they are in the hot part) */
@@ -2356,7 +2406,7 @@ static int translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32
         m->stats.words_inline += e->flat ? inline_words : inline_words + copy_words;
         m->stats.words_ool += e->n - (e->flat ? inline_words : 0);
         m->stats.words_pool += e->npool * 2;
-        for (int k = 0; k < 7; k++) m->stats.ool_words[k] += e->ool_words[k];
+        for (int k = 0; k < 8; k++) m->stats.ool_words[k] += e->ool_words[k];
         m->stats.ool_words[OOL_SLOT_COPY] += copy_words;
         m->stats.ool_words[OOL_SLOT_FMCHECK] += e->ool_fm_words;
     }

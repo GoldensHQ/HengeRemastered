@@ -117,6 +117,31 @@ Every change keeps its original author in the git history.
   the cross-process observations found another one, so the region is *not* the
   same everywhere and the idea is off the table.
 
+### The memory slow path, shared
+- `HV_INLINE_SLOW=0` moves the whole memory slow path -- the exact recheck,
+  the light TLB refill and the helper call -- into one copy in the host
+  (`hv_slow_thunk` in `host/enter.S`), and leaves each memory access a site of
+  eight words instead of fourteen or fifteen. The site passes the address in
+  x6, the guest's x30 saved in the CPU and the helper's info in the block's
+  pool; the stub uses only x6, x7 and x15 (the guest's own x6, x7 and x15 live
+  in the CPU, so the host's are free), computes the TLB entry's address itself
+  (it wants the table-major layout, the default) and comes back by branching to
+  one of the site's three returns: the access is done, it is safe to run
+  inline, or the TLB was refilled and it runs from its start.
+- AArch64's `BLR` writes the return address to X30 and nothing else -- it does
+  not push on the stack, and the stack *is* the guest's, since blocks run with
+  SP the guest's SP. The first stub popped a return address that had never been
+  pushed, which moved the guest's SP by 16 bytes per slow path;
+  `tests/test_mem` caught it (`pairs`, `simd_mem` and `epilogue`: an SP 16 or
+  32 bytes too high, and the registers read from it wrong).
+- Measured on the Mac (`tests/test_bench`, translated host words): 877 words
+  inline against **833** with the shared path (the window check left out), and
+  757 against **713** with the branch lookup shared too, so 5% and 6% of the
+  code. Which way it goes at run time is the device's to say: the app has a
+  switch (Settings > Performance > "One shared memory slow path (experimental)",
+  off by default) so it can be A/B'd with no file and no rebuild. The engine's
+  own default stays the inline path. See `docs/crate-port.md`.
+
 ### The screen is a Magic Trackpad 2
 - The session's trackpad is no longer a relative mouse: the engine presents it to the Mac as
   a Magic Trackpad 2 (Apple's vendor multitouch format) on the xHCI USB bus, so the guest's

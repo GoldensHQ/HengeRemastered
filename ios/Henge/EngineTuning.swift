@@ -20,6 +20,11 @@ enum EngineTuning {
        smaller -- on the iPad the window covered a region the guest hardly
        used, so the checks were code for nothing. */
     static let fastmemJitKey = "henge.perf.fastmemJit"
+    /* The memory slow path (the exact recheck, the TLB refill and the helper
+       call) as one copy in the host instead of one per access. Each access's
+       cold site is eight words instead of fifteen, so the blocks are a few
+       percent smaller; the slow path itself is a little longer. */
+    static let sharedSlowKey = "henge.perf.sharedSlow"
     static let warmReclaimKey = "henge.perf.warmReclaim"
     static let bootFastKey = "henge.perf.bootFast"
     static let fastmemRecoverKey = "henge.perf.fastmemRecover"
@@ -139,6 +144,13 @@ enum EngineTuning {
            20.5 host words a guest instruction with the check, 15.9 without).
            Documents/henge-env.txt (read below) still wins. */
         env["HV_FASTMEM_JIT"] = (d.object(forKey: fastmemJitKey) as? Bool ?? false) ? "1" : "0"
+        /* HV_INLINE_SLOW: 1 (the engine's default) keeps the memory slow path
+           in the code, 0 makes it one shared copy in the host. Written out
+           explicitly ("1" or "0"), like HV_FASTMEM_JIT: the engine reads it
+           when the machine starts, so a value left in the process's
+           environment from an earlier Mac start would otherwise keep the old
+           choice. The switch's default is off (the inline path). */
+        env["HV_INLINE_SLOW"] = (d.object(forKey: sharedSlowKey) as? Bool ?? false) ? "0" : "1"
         /* Off has to be set explicitly: the engine's own default is now 1, so
            merely unsetting the variable would leave this on. And on has to
            unset it: the variable stays in the process's environment from the

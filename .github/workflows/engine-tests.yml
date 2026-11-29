@@ -7,9 +7,12 @@
 #
 # `test-engine` builds and runs the instruction/block tests without `make all`
 # (which would also build hengevm and the restore stack). The benchmark then
-# alternates the default inline indirect-branch lookup and HV_INLINE_IJC=0's
-# shared one, five rounds of each, so runner drift hits both modes alike and
-# the code size and timings can be compared in one log.
+# alternates the ways of translating the parts that sit in a block's cold part
+# -- the default inline indirect-branch lookup, HV_INLINE_IJC=0's shared one,
+# the inline memory slow path and HV_INLINE_SLOW=0's shared one -- five rounds
+# of each, so runner drift hits all the modes alike and the code size and
+# timings can be compared in one log. The window check in the JIT code
+# (HV_FASTMEM_JIT) is off in the app's default, so that is one of the modes.
 
 name: Engine tests and benchmark
 
@@ -31,16 +34,26 @@ jobs:
       - name: The same tests with the shared indirect-branch lookup
         run: HV_INLINE_IJC=0 make test-engine
 
-      - name: Benchmark (inline vs shared, interleaved)
+      - name: The same tests with the shared memory slow path
+        run: HV_INLINE_SLOW=0 make test-engine
+
+      - name: The same tests with both shared
+        run: HV_INLINE_IJC=0 HV_INLINE_SLOW=0 make test-engine
+
+      - name: Benchmark (the ways of translating the cold part, interleaved)
         run: |
           make build/test_bench
+          modes=(
+            "HV_FASTMEM_JIT=0"
+            "HV_FASTMEM_JIT=0 HV_INLINE_IJC=0"
+            "HV_FASTMEM_JIT=0 HV_INLINE_SLOW=0"
+            "HV_FASTMEM_JIT=0 HV_INLINE_IJC=0 HV_INLINE_SLOW=0"
+            "HV_INLINE_IJC=0"
+            "HV_INLINE_IJC=0 HV_INLINE_SLOW=0"
+          )
           for i in 1 2 3; do
-            for mode in inline shared shared inline; do
+            for mode in "${modes[@]}"; do
               echo "===== round $i: $mode ====="
-              if [ "$mode" = shared ]; then
-                HV_INLINE_IJC=0 build/test_bench
-              else
-                build/test_bench
-              fi
+              env $mode build/test_bench
             done
           done

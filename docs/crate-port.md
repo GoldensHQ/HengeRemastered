@@ -186,9 +186,67 @@ The hard part is the registers: a shared stub may only use the host's x6,
 x7 and x15 (the guest's own x6, x7 and x15 live in the HvCpu, so those three
 are free), and the site has to hand over the address, the size and the
 return point while the stub keeps the helper's two arguments (the info
-pointer and the address). That is why it has not been done yet: it wants a
-small ABI of its own, and the return address and the status have to travel
-somewhere that is not a guest register.
+pointer and the address). That is a small ABI of its own, and the return
+address and the status have to travel somewhere that is not a guest
+register.
+
+### Ported: the shared memory slow path
+
+`HV_INLINE_SLOW=0` moves the whole memory slow path -- the exact recheck,
+the light TLB refill and the helper call -- into one copy in the host
+(`hv_slow_thunk`), and leaves each access a site of eight words:
+
+```
+mov   x6, <the address>       only when the branch into the cold part
+                              did not already land with it in x6
+str   x30, [x28, #0xf0]       the guest's x30 (the BLR below writes it)
+adr   x15, <the HvHelperInfo in the block's pool>
+ldr   x7, [x28, #the slow thunk>
+blr   x7
+b     join                    the helper did the access
+b     continue                the recheck passed: the access runs again, inline
+b     redo                    the TLB was refilled: the access runs again, from its start
+```
+
+The stub uses x6, x7 and x15 only. The info and the refill flags travel in
+the CPU's spill area (`CPU_SPILL3`, `CPU_SPILL2`), which a slow path does not
+use once its registers are back. It computes the TLB entry's address itself
+(table-major layout: `x28 + (slot + table << 14) * 32`) and its recheck is
+exact, and touches no flag: `(addr - tag + bytes - 1 - 15) >> 14` in the page's
+high bits, with the guest's NZCV read once and never written. It comes back by
+branching to one of the site's three `b`s, all of them linked from the cold part
+to the hot one, so the block that runs the access again is the block the guest
+is in.
+
+**AArch64's BLR writes the return address to X30 and nothing else** -- it does
+not push on the stack (that is ARM32's `bl`), and the stack *is* the guest's:
+`host/enter.S` runs blocks with SP the guest's SP and keeps the host's in the
+HvCpu. So a stub that comes back by `br` leaves the guest's SP exactly as it
+was; the first cut popped a return address that had never been pushed and moved
+the guest's SP by 16 bytes a slow path, which the memory tests caught
+(`tests/test_mem.c`, `pairs`, `simd_mem` and `epilogue`: an SP 16 or 32 bytes
+too high, and the registers read from it wrong).
+
+Conditions: `HV_INLINE_SLOW=0`, the table-major TLB (the default), the recheck
+on, `HV_K_TEST3` off. A site whose fastmem window check sits in front of the
+refill keeps the inline path -- the check has no room in the shared site -- so
+with the window check in the code only some sites are shared.
+
+Measured on the Mac (`tests/test_bench`, the same four shapes, translated host
+words):
+
+| the window check in the code | the branch lookup | inline | shared |
+|---|---|---|---|
+| yes | inline | 965 | 953 |
+| no | inline | 877 | **833** |
+| yes | shared | 845 | 833 |
+| no | shared | 757 | **713** |
+
+So the shared slow path takes 5% off the code (44 words of 877, one per access)
+and 6% with the branch lookup shared too, and the device is where it decides
+whether that is worth a branch and a call the CPU predicts less well: the app
+has the switch (Settings > Performance > "One shared memory slow path
+(experimental)", off by default) so it can be A/B'd without a file on disk.
 
 ## The shared region and the branch cache's salt
 

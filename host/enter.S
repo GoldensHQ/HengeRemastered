@@ -29,6 +29,9 @@
 #define CPU_EXIT_REQ 0x3c0
 #define CPU_LAST_STUB 0x3c8
 #define CPU_REFILL_RET 0x438
+#define CPU_SPILL2 0x128     // spill[2]: free in a slow path (the shared slow path's scratch)
+#define CPU_SPILL3 0x130     // spill[3]: free in a slow path, its registers are back
+#define CPU_TLB 0x580        // the TLB in the HvCpu
 #define CPU_IJC_SALT 0x3d8
 #define CPU_IJC_TAB 0x440
 #define CPU_MISS_SITE 0x3e8
@@ -44,6 +47,7 @@
     .globl _hv_ijc_thunk
     .globl _hv_ijc_site_thunk
     .globl _hv_xjump_thunk
+    .globl _hv_slow_thunk
     .globl _hv_fp_enter
     .globl _hv_fp_leave
 
@@ -503,6 +507,125 @@ _hv_xjump_thunk:
     str xzr, [x28, #CPU_MISS_SITE]
     ldr x1, [x28, #CPU_EXIT]
     br x1
+
+// hv_slow_thunk: the shared slow path of a memory access (HV_INLINE_SLOW=0).
+//
+// The site (in the cold part of a block) is eight words:
+//
+//   mov x6, <the address>       the block's branch to the cold part lands here
+//   str x30, [x28, #0xf0]       the guest's x30 (the blr below writes it)
+//   adr x15, <the HvHelperInfo in the pool>
+//   ldr x7, [x28, #the slow thunk>
+//   blr x7
+//   b join                      the helper did the access
+//   b continue                  the recheck passed: the block runs the access again, inline
+//   b redo                      the TLB was refilled: the block runs the access again
+//
+// x30 is the address of the "b join" (the blr's return address) when the stub
+// starts, x6 the guest address and x15 the helper's info. The stub uses x6,
+// x7 and x15 only: the host's other registers hold the guest's, and the
+// "continue" path goes back into the block with them as they were. x7 is the
+// block's T register (the TLB entry's address) and x6 its A (the address).
+//
+// Nothing restores the stack: AArch64's BLR writes the return address to X30
+// and moves nothing else (the ARM32 bl pushed, ARM64 does not), and the SP a
+// block runs with is the guest's (see hv_enter), which must come back exactly
+// as it was. So the stub returns by branching to one of the site's b's, never
+// by a RET that pops.
+//
+// The stub needs the table-major TLB layout (the tmajor one, the default):
+// it computes the TLB entry's address itself, so the site does not have to.
+_hv_slow_thunk:
+    // The info (x15) and the refill flags (the op word's bits 18..8) must
+    // survive the calls to C, which clobber everything: keep them in the CPU's
+    // spill area, which the slow path does not use.
+    str x15, [x28, #CPU_SPILL3]      // the info
+    ldr w7, [x15, #12]               // the op word
+    ubfx w7, w7, #8, #11             // the refill flags
+    str w7, [x28, #CPU_SPILL2]       // the flags
+    // The TLB entry's address (the table-major layout): x28 + the slot's
+    // offset + the table's offset. x7 = T: the block's T register.
+    ubfx w15, w7, #1, #2             // the table
+    lsl x15, x15, #14                // the table's slots
+    ubfx x7, x6, #14, #14            // the slot
+    add x7, x7, x15                  // the entry's index
+    add x7, x28, x7, lsl #5          // x28 + the index * 32: x7 = T
+    // The tag's address: T + the TLB's offset, + 8 for a write (the write tag).
+    ldr w15, [x28, #CPU_SPILL2]
+    ubfx w15, w15, #0, #1            // the write bit
+    add x15, x7, x15, lsl #3         // + 8 for a write
+    add x15, x15, #CPU_TLB           // + the TLB's offset
+    ldr x15, [x15]                   // the tag
+    // The exact check: the block's fast check refuses an access in a page's
+    // last 15 bytes; this one is exact, and lets the block run the access
+    // inline when it ends in the page. The access's last byte must be in the
+    // page: (the address - the tag) + the bytes - 1 - 15, in the page's high
+    // bits. (No flag is set: the guest's NZCV must survive the slow path.)
+    sub x15, x6, x15                 // the address - the tag
+    ldr w7, [x28, #CPU_SPILL2]
+    ubfx w7, w7, #3, #6              // the bytes - 1
+    add x15, x15, x7
+    sub x15, x15, #15
+    ubfx x15, x15, #14, #50
+    cbnz x15, 1f                     // a real miss
+    // The access ends in the page: the block runs it again, inline. Its fast
+    // path needs T (the TLB entry's address) again: compute it.
+    ldr w7, [x28, #CPU_SPILL2]
+    ubfx w15, w7, #1, #2             // the table
+    lsl x15, x15, #14                // the table's slots
+    ubfx x7, x6, #14, #14            // the slot
+    add x7, x7, x15                  // the entry's index
+    add x7, x28, x7, lsl #5          // x7 = T
+    add x15, x30, #4                 // the site's "b continue"
+    ldr x30, [x28, #0xf0]            // the guest's x30
+    br x15
+1:  // A miss: the TLB may be refilled without the helper.
+    ldr w7, [x28, #CPU_SPILL2]       // the refill flags
+    cbz w7, 2f                       // no refill: the helper does it
+    str x30, [x28, #CPU_REFILL_RET]
+    // The light refill (hv_tlb_refill): the guest's registers the C call may
+    // clobber are saved, as in hv_helper_thunk.
+    stp x0, x1, [x28, #0]
+    stp x2, x3, [x28, #16]
+    stp x4, x5, [x28, #32]
+    stp x8, x9, [x28, #64]
+    stp x10, x11, [x28, #80]
+    stp x12, x13, [x28, #96]
+    str x14, [x28, #112]
+    stp x16, x17, [x28, #128]
+    mov w2, w7                   // the flags
+    mrs x15, nzcv
+    str x15, [x28, #CPU_NZCV]
+    mov x15, sp
+    str x15, [x28, #CPU_SP]
+    ldr x15, [x28, #CPU_HOST_SP]
+    mov sp, x15
+    mov x0, x28
+    mov x1, x6                   // the address
+    bl _hv_tlb_refill
+    mov x7, x0                   // the result
+    ldr x0, [x28, #CPU_SP]
+    mov sp, x0
+    ldr x0, [x28, #CPU_NZCV]
+    msr nzcv, x0
+    ldp x0, x1, [x28, #0]
+    ldp x2, x3, [x28, #16]
+    ldp x4, x5, [x28, #32]
+    ldp x8, x9, [x28, #64]
+    ldp x10, x11, [x28, #80]
+    ldp x12, x13, [x28, #96]
+    ldr x14, [x28, #112]
+    ldp x16, x17, [x28, #128]
+    ldr x30, [x28, #CPU_REFILL_RET]
+    cbnz x7, 2f                  // not filled: the helper
+    // Filled: the block runs the access again, from its start.
+    add x15, x30, #8             // the site's "b redo"
+    ldr x30, [x28, #0xf0]        // the guest's x30
+    br x15
+2:  // The helper: it does the access (one crossing a page, an MMIO one, a fault).
+    stp x0, x1, [x28, #0]        // the guest's x0/x1
+    ldr x0, [x28, #CPU_SPILL3]   // the helper's info
+    b _hv_helper_entry
 
 // hv_fp_enter(cpu): the guest's FPCR and FPSR into the host registers.
 _hv_fp_enter:

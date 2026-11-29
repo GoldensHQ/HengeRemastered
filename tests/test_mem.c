@@ -212,6 +212,18 @@ int main(void) {
     }
     hv_machine_add_mmio(&m, 0x20000000, 0x1000, NULL, dev_read, dev_write, "test device");
     if (getenv("HV_JIT_WORDS")) m.stats_interval = 1;
+    if (getenv("HV_DUMP")) {
+        FILE *f = fopen(getenv("HV_DUMP"), "wb");
+        for (int i = 0; f && i < m.nblocks; i++) {
+            HvBlock *b = &m.blocks[i];
+            uint32_t *end = i + 1 < m.nblocks ? m.blocks[i + 1].code : m.jit.base + m.jit.used;
+            uint64_t hdr[3] = {b->va, b->ninsns, (uint64_t)(end - b->code)};
+            fwrite(hdr, sizeof hdr, 1, f);
+            fwrite((const void *)(uintptr_t)b->va, 4, b->ninsns, f);
+            fwrite(b->code, 4, (size_t)(end - b->code), f);
+        }
+        if (f) fclose(f);
+    }
     m.slow_mem = 0;
     failed += test_mmio(&m);
     printf("%zu programs x 4 modes + mmio, %d failures, %llu chained exits\n", count, failed,
