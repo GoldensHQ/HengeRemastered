@@ -137,10 +137,19 @@ Every change keeps its original author in the git history.
 - Measured on the Mac (`tests/test_bench`, translated host words): 877 words
   inline against **833** with the shared path (the window check left out), and
   757 against **713** with the branch lookup shared too, so 5% and 6% of the
-  code. Which way it goes at run time is the device's to say: the app has a
-  switch (Settings > Performance > "One shared memory slow path (experimental)",
-  off by default) so it can be A/B'd with no file and no rebuild. The engine's
-  own default stays the inline path. See `docs/crate-port.md`.
+  code.
+- The first device A/B of it (the log of 2026-11-29, the switch on, against the
+  same run with it off) measured nothing: the same 12.7 host words a guest
+  instruction, the same cold-part shares sample by sample. The knob is set (the
+  app prints it at boot and again before the Mac starts, the same way
+  `HV_FASTMEM_JIT` works), so either it is not reaching the translator or too
+  few of the accesses keep a shared site -- the writeback forms, whose base
+  register the C emulation writes, have to stay inline. The stats now print a
+  memory slow path's pieces and their size (eight shared, about fourteen
+  inline), which says which it is. The app has the switch (Settings >
+  Performance > "One shared memory slow path (experimental)", off by default,
+  so it can be A/B'd with no file and no rebuild) and the engine's own default
+  stays the inline path. See `docs/crate-port.md`.
 
 ### What the device log of 2026-11-29 says about the code
 

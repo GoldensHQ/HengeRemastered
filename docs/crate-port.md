@@ -276,6 +276,30 @@ The same guest, the same day, the switch on: compare the two
 flushes, and the `again: va` trend (which says whether the smaller code is
 enough to translate less often).
 
+**It measured nothing.** The run of 2026-11-29 with the switch on (the app's
+`HV_INLINE_SLOW=0`, printed by the app at boot and again before the Mac
+started -- the same mechanism that takes `HV_FASTMEM_JIT=0`, whose window
+checks are 0% in both runs) has the same code size as the run with it off:
+12.7 host words a guest instruction, the same 40/46/14% split, and the same
+cold-part shares sample by sample (exits 13%, memory 40%, branch lookups
+47-48% at 10 s, and the same numbers at every later sample). The cold words a
+translated instruction are 5.84 against 5.78, where the Mac's benchmark has
+the memory category a third smaller. So the knob is set and the stub is in the
+build, and the sites are not shared -- or they are shared for too few of the
+accesses to show (the ones that keep the inline path are the writeback forms,
+`stp`/`ldp ... [sp, #-N]!`, which the stub's recheck cannot retry: their base
+register is written by the C emulation). The stats say which it is now:
+
+```
+  out-of-line words: ...
+  memory slow paths: N pieces, M.M words each (the shared stub's site is 8), the shared stub (HV_INLINE_SLOW=0)
+```
+
+A piece is fourteen words inline and eight shared, so "words each" is the
+answer: 8 means the stub took the sites, and the shares would have moved; 14
+means the knob is not reaching the translator. That line arrived after that
+run, so the next one says it.
+
 ## The shared region and the branch cache's salt
 
 The branch cache's salt is per address space, so its entries for the shared
