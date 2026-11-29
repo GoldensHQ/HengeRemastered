@@ -152,11 +152,29 @@ The stats now say what fills the cold part, so this is measured rather than
 counted by hand:
 
 ```
-out-of-line words: exits N%, memory N%, syscalls N%, sysregs N%, group copies N%, group stubs N%, window checks N% (N K/s of N K/s)
+out-of-line words: exits N%, memory N%, syscalls N%, sysregs N%, group copies N%, group stubs N%, window checks N%, branch lookups N% (N K/s of N K/s)
 ```
 
-On the device: exits 15%, memory 85% -- the memory slow path (the exact
-recheck and the refill, about 23 words a miss) is the piece to attack next.
+The last category is new (2026-11-29): the indirect branches' lookups sit in
+the cold part too, and they are nearly half of it, so the older logs' shares
+were computed against a smaller denominator than the whole cold part.
+
+On the device (the log of 2026-11-29, iPad16,2 / iPadOS 27.0.1, the window
+check left out of the code): exits 13%, memory 40%, branch lookups 48%, and
+nothing else. The memory slow path (the exact recheck and the refill, about
+15 words a site) is the piece to attack next -- 40% of the cold part, 2.3
+words a guest instruction.
+
+That run (build `f5992ff`, the app's defaults: the window check out of the
+code, the warm reclaim on, the memory slow path inline): **12.7 host words a
+guest instruction** -- inline 40%, out of line 46%, literals 14% -- stable
+through eight minutes of a guest at the desktop, against 15.9 in the log of
+2026-11-16 (same switch, older build) and 20.5 with the check in the code.
+So the two code changes since then (the window check out, and whatever the
+merged upstream commits did to the shapes) are worth a fifth of the code. The
+walk cache serves 0.4-1.1M walks a second at 85-96% hit, the first full flush
+comes at ~58 s (1500 MB of the 1.5 GB region held), and the ones after it at
+~139 s, ~98 s and ~57 s as the guest's working set moves.
 
 What the memory slow path is made of (the cold part of one access, dumped and
 disassembled):
@@ -176,11 +194,11 @@ smaller code would win back. So it stays.
 
 That leaves one way to make the slow paths much smaller: **share them**,
 the way crate does (its blocks are 3.6 words a guest instruction against
-Henge's 15.9). The cold part is 56% of the code, and almost all of it is
-the same few pieces copied into every block: the recheck, the refill, the
-exit stub, the chain call. A shared copy per shape, with the site passing
-what differs (the address, the size, where to come back to), would take the
-cold part from 8.4 words an instruction to a fraction of that.
+Henge's 12.7 on the device now). The cold part is 46% of the code, and almost
+all of it is the same few pieces copied into every block: the recheck, the
+refill, the exit stub, the chain call. A shared copy per shape, with the site
+passing what differs (the address, the size, where to come back to), would
+take the cold part from 5.8 words an instruction to a fraction of that.
 
 The hard part is the registers: a shared stub may only use the host's x6,
 x7 and x15 (the guest's own x6, x7 and x15 live in the HvCpu, so those three
@@ -247,6 +265,16 @@ and 6% with the branch lookup shared too, and the device is where it decides
 whether that is worth a branch and a call the CPU predicts less well: the app
 has the switch (Settings > Performance > "One shared memory slow path
 (experimental)", off by default) so it can be A/B'd without a file on disk.
+
+What to expect on the device, from the log of 2026-11-29 (the inline path, the
+window check left out): the memory slow path is 40% of the cold part, 2.3
+words a guest instruction, at about fifteen words a site -- so sharing it
+takes the cold part's memory share to a fifth and the whole block to about
+11.8 words an instruction (12.7 today), and the cold part from 46% to 41%.
+The same guest, the same day, the switch on: compare the two
+`code words` lines, the `out-of-line words` shares, the time between the full
+flushes, and the `again: va` trend (which says whether the smaller code is
+enough to translate less often).
 
 ## The shared region and the branch cache's salt
 
@@ -316,10 +344,10 @@ microbenchmark, because it says what the guest actually does:
 - The branch cache is healthy: its misses are 9K/s (RET 4K/s, BR/BLR 5K/s)
   against 238K fills a second, and 83% of the dispatcher entries are a chain
   fill.
-- **The warm reclaim works** (the device log of 2026-11-17: 1020 hot blocks
-  put back right after a flush), but its ring held a thousand blocks -- a
-  second and a half of the guest's history, against a working set of
-  millions. It holds 65536 now, a minute and a half and 2.5 MB.
+- **The warm reclaim works**: 39707 hot blocks put back right after the first
+  full flush in the log of 2026-11-29, and about 64000 after each later one
+  (the ring is 65536 deep now; the log of 2026-11-17, with the thousand-block
+  ring, put back 1020). A minute and a half and 2.5 MB of the guest's history.
 
 ## What is left, and what it would cost
 

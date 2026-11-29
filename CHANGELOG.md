@@ -142,6 +142,31 @@ Every change keeps its original author in the git history.
   off by default) so it can be A/B'd with no file and no rebuild. The engine's
   own default stays the inline path. See `docs/crate-port.md`.
 
+### What the device log of 2026-11-29 says about the code
+
+A whole guest session on an iPad (build `f5992ff`, the app's defaults: the
+window check out of the code, the warm reclaim on, the memory slow path
+inline), the first of it with the shared slow path to compare against:
+
+- **12.7 host words a guest instruction** (inline 40%, out of line 46%,
+  literals 14%), stable through eight minutes of a guest at the desktop,
+  against 15.9 in the log of 2026-11-16 (same switches, older build) and 20.5
+  with the window check in the code.
+- What fills the cold part, now that the branch lookups have their own line:
+  exits 13%, memory 40%, branch lookups 48% -- and window checks 0%, so the
+  switch does what it says on the device too.
+- The walk cache serves 0.4-1.1M walks a second at 85-96% hit; the TLB misses
+  are mostly the kernel's (el1 empty 140K/s against el0 empty 37K/s), and the
+  slow memory path is mostly MMIO (152K/s of 314K/s).
+- The code cache holds 1500 MB of the 1.5 GB region at 52 s, the first full
+  flush comes at ~58 s, and the ones after it at ~139 s, ~98 s and ~57 s.
+- The warm reclaim puts back 39707 hot blocks after the first flush and about
+  64000 after each later one.
+- The new floor under `again: va` (the hash's own collisions) says how much of
+  it is avoidable: at the desktop it is 8% early in the run and 45% later,
+  while `again: va` itself runs at 74-92% -- the rest is the flush fallout,
+  which is what the smaller code is meant to shrink.
+
 ### The screen is a Magic Trackpad 2
 - The session's trackpad is no longer a relative mouse: the engine presents it to the Mac as
   a Magic Trackpad 2 (Apple's vendor multitouch format) on the xHCI USB bus, so the guest's
