@@ -148,6 +148,7 @@ typedef struct HvStats {
        the grouped accesses' copies, their stubs, and the window check that
        sits in front of a memory slow path. */
     uint64_t ool_words[8];
+    uint64_t ool_pieces[8]; /* and how many pieces of each: words / pieces is a piece's size, which is what the sharing changes */
     /* The shared region (the dyld shared cache) mapped by two address spaces:
        [0] the same page to the same physical page, [1] to another one, [2] the
        fills that were compared. */

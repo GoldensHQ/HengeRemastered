@@ -99,6 +99,7 @@ typedef struct {
     Ool ool[MAX_OOL];
     uint32_t nool;
     uint32_t ool_words[8]; /* the words the cold part took, by what put them there */
+    uint32_t ool_pieces[8]; /* how many pieces of each kind, so words / pieces is a piece's size */
     uint32_t ool_fm_words; /* of them, the window check in front of a memory slow path */
     struct { uint32_t slot, at, flags, stub, cond_at; uint64_t target; uint8_t cold, stub_cold, has_cond; } site[MAX_OOL]; /* chainable exits: their slot, the B chaining patches, its stub, where to; the hot part's conditional branch to it if chaining may patch that too */
     int site_direct;    /* the exit just written needs nothing done before its B: no check, no restores */
@@ -2207,6 +2208,7 @@ static void emit_ool(Emit *e) {
         emit_ool_one(e, o);
         uint32_t words = e->n - n0, fmw = e->ool_fm_words - fm0;
         e->ool_words[ool_slot[o->kind]] += words - fmw; /* the window check is counted apart */
+        e->ool_pieces[ool_slot[o->kind]]++;
     }
 }
 
@@ -2350,6 +2352,7 @@ static int translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32
     Emit *e = &E;
     e->n = e->other_n = e->npool = e->nfix = e->nool = e->nsite = e->nrel = 0;
     memset(e->ool_words, 0, sizeof e->ool_words);
+    memset(e->ool_pieces, 0, sizeof e->ool_pieces);
     e->ool_fm_words = 0;
     e->w = e->hot;
     e->in_cold = 0;
@@ -2406,7 +2409,7 @@ static int translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32
         m->stats.words_inline += e->flat ? inline_words : inline_words + copy_words;
         m->stats.words_ool += e->n - (e->flat ? inline_words : 0);
         m->stats.words_pool += e->npool * 2;
-        for (int k = 0; k < 8; k++) m->stats.ool_words[k] += e->ool_words[k];
+        for (int k = 0; k < 8; k++) m->stats.ool_words[k] += e->ool_words[k], m->stats.ool_pieces[k] += e->ool_pieces[k];
         m->stats.ool_words[OOL_SLOT_COPY] += copy_words;
         m->stats.ool_words[OOL_SLOT_FMCHECK] += e->ool_fm_words;
     }

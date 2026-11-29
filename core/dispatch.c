@@ -825,6 +825,13 @@ static void print_stats(HvCpu *cpu, int force) {
                     100 * RATE(ool_words[3]) / ow, 100 * RATE(ool_words[4]) / ow, 100 * RATE(ool_words[5]) / ow,
                     100 * RATE(ool_words[6]) / ow, 100 * RATE(ool_words[7]) / ow,
                     ow / 1e3, RATE(words_ool) / 1e3);
+            /* A memory slow path's site: ~14 words inline (the exact recheck and
+               the refill), 8 shared (hv_slow_thunk). The pieces' size says
+               which one is in the code, and how many of the accesses there are. */
+            if (RATE(ool_pieces[1]) > 0)
+                fprintf(stderr, "  memory slow paths: %.0f pieces, %.1f words each (the shared stub's site is 8), %s\n",
+                        RATE(ool_pieces[1]), RATE(ool_words[1]) / RATE(ool_pieces[1]),
+                        hv_knob[HV_K_INLINESLOW] ? "the inline path (HV_INLINE_SLOW=1)" : "the shared stub (HV_INLINE_SLOW=0)");
         }
         fprintf(stderr, "  new code pages %.0f/s; waits: tlbi acks %.0f/s %.1f%%, device lock %.0f/s %.1f%%, translation lock %.0f/s %.1f%% (of one CPU)\n",
                 RATE(code_protects), RATE(syncs), RATE(sync_ticks) / 240000.0, RATE(dev_waits), RATE(dev_wait_ticks) / 240000.0,
