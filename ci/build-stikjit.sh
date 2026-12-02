@@ -32,3 +32,13 @@ xcodebuild archive -project StikJIT.xcodeproj -scheme StikJIT -configuration Rel
 xcodebuild -create-xcframework \
     -framework build/StikJIT.xcarchive/Products/Library/Frameworks/StikJIT.framework \
     -output StikJIT.xcframework
+
+# StikJIT declares a public enum named `StikJIT`, shadowing its own module name.
+# Library evolution makes the compiler write module-qualified references such as
+# `StikJIT.DDIPaths` into the swiftinterface. Xcode 27's Swift 6.4 resolves those
+# while building the client, but Swift 6.3 (Xcode 26.x) binds `StikJIT` to the
+# enum and fails with "not a member type". The interface is the module's own
+# source, so dropping the module prefix leaves every reference resolvable in the
+# scope it was written in.
+find StikJIT.xcframework -path '*/Modules/StikJIT.swiftmodule/*.swiftinterface' \
+    -exec perl -pi -e 's/StikJIT\.//g' {} +
