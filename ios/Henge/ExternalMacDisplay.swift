@@ -33,6 +33,10 @@ struct ExternalMacDisplayModifier: ViewModifier {
         let session = content
             .onAppear { LegacyExternalDisplay.shared.begin(presentation) }
             .onDisappear { LegacyExternalDisplay.shared.end(presentation) }
+#if compiler(>=6.4)
+        // sceneAccessory and ExternalNonInteractiveAccessory ship with the iOS 27
+        // SDK (Xcode 27, Swift 6.4+). Xcode 27 is Apple-silicon-only, so an Intel
+        // host builds the legacy path below instead of failing on unknown names.
         if #available(iOS 27.0, *) { // the compiler requires this to call the iOS 27 sceneAccessory API
             session.sceneAccessory {
                 ExternalNonInteractiveAccessory {
@@ -42,5 +46,9 @@ struct ExternalMacDisplayModifier: ViewModifier {
         } else {
             session
         }
+#else
+        // Pre-iOS-27 SDK: LegacyExternalDisplay receives the scene instead.
+        session
+#endif
     }
 }
