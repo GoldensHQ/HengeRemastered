@@ -1,0 +1,20 @@
+---
+description: Always compile Henge iOS after code changes to verify
+alwaysApply: true
+---
+
+# Compile to verify
+
+After changing iOS/Swift/app code (or project.yml / localization), always verify with a real build before saying it works:
+
+1. `PATH="$PWD/.tools/xcodegen/bin:$PATH" xcodegen generate` in `ios/` if sources or `project.yml` changed
+2. Compile:
+
+```bash
+cd ios && xcodebuild -project Henge.xcodeproj -scheme Henge -configuration Debug \
+  -sdk iphoneos -destination 'generic/platform=iOS' \
+  -derivedDataPath build/DerivedData \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+```
+
+3. Fix compile errors before finishing. Report **BUILD SUCCEEDED** or the failing errors.

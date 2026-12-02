@@ -35,9 +35,9 @@ enum DeskAppearance: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .system: return "System"
-        case .light: return "Light"
-        case .dark: return "Dark"
+        case .system: return L10n.t("System")
+        case .light: return L10n.t("Light")
+        case .dark: return L10n.t("Dark")
         }
     }
     var style: UIUserInterfaceStyle {
@@ -127,9 +127,9 @@ struct DeskButtonStyle: ButtonStyle {
 
 /// Labelled the way the page's other headings are.
 struct DeskHeading: View {
-    let title: String
+    let title: LocalizedStringKey
     var symbol: String? = nil
-    init(_ title: String, symbol: String? = nil) {
+    init(_ title: LocalizedStringKey, symbol: String? = nil) {
         self.title = title
         self.symbol = symbol
     }
@@ -176,7 +176,7 @@ struct DeskGlyph: View {
 
 /// Settings / Form row title with a DeskGlyph leading.
 struct DeskGlyphLabel: View {
-    let title: String
+    let title: LocalizedStringKey
     let systemName: String
     var tint: Color = Desk.accentLight
 

@@ -32,7 +32,7 @@ struct MacSettingsView: View {
                         DeskGlyph(systemName: "memorychip.fill", tint: Color(red: 0.2, green: 0.55, blue: 0.95), size: 34, symbolSize: 15)
                         Text("\(mac.ramMB / 1024) GB").font(.system(size: 26, weight: .bold))
                         Spacer()
-                        Text(Entitlements.increasedMemory ? "Outside the app's limit once JIT is on" : "Used from free storage if needed")
+                        Text(Entitlements.increasedMemory ? L10n.t("Outside the app's limit once JIT is on") : L10n.t("Used from free storage if needed"))
                             .font(.system(size: 13)).foregroundStyle(Desk.dim).multilineTextAlignment(.trailing)
                     }
                     Stepper("Memory", value: Binding(get: { mac.ramMB / 1024 }, set: { mac.ramMB = $0 * 1024; save() }), in: Device.memoryChoices)
@@ -66,7 +66,7 @@ struct MacSettingsView: View {
                     })) {
                         Text("Report this \(Device.name)").font(.system(size: 16))
                     }
-                    Text("The Mac says it is \(Device.marketingName)\(Device.chipName.map { " with the \($0) chip" } ?? ""). Changes apply the next time this Mac starts.")
+                    Text("The Mac says it is \(Device.marketingName)\(Device.chipName.map { L10n.t(" with the \($0) chip") } ?? ""). Changes apply the next time this Mac starts.")
                         .font(.system(size: 13)).foregroundStyle(Desk.dim)
                     if mac.reportHostIdentity == true {
                         Toggle(isOn: Binding(get: { mac.reportHostModelID ?? false }, set: { mac.reportHostModelID = $0; save() })) {
@@ -106,7 +106,7 @@ struct MacSettingsView: View {
                             Text("16:9").tag("wide")
                         }
                         .pickerStyle(.segmented)
-                        Text("\(mac.screen.width) × \(mac.screen.height). \(Device.isPad ? "Performance renders about 30% fewer pixels. " : "")Changes apply the next time this Mac starts.")
+                        Text("\(mac.screen.width) × \(mac.screen.height). \(Device.isPad ? L10n.t("Performance renders about 30% fewer pixels. ") : "")Changes apply the next time this Mac starts.")
                             .font(.system(size: 13)).foregroundStyle(Desk.dim)
                     }
                     .padding(17)

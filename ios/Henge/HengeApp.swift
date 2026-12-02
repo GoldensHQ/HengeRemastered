@@ -45,6 +45,7 @@ struct RootView: View {
     @State private var tab = Tab.macs
     @Namespace private var sessionNamespace
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
+    @AppStorage(AppLanguage.key) private var language = AppLanguage.system
 
     var body: some View {
         ZStack {
@@ -76,8 +77,11 @@ struct RootView: View {
             }
         }
         .animation(DeskMotion.session, value: running?.id)
+        .environment(\.locale, language.locale)
+        .id(language.rawValue) // rebuild tabs when the language changes
         .background(WindowStyle(style: running != nil ? .dark : appearance.style))
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
+        .onAppear { AppLanguage.apply(language) }
         .task(id: scenePhase) {
             AppActivity.isActive = scenePhase == .active
             guard scenePhase == .active else { return }

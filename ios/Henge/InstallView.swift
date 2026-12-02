@@ -112,7 +112,7 @@ struct InstallView: View {
             switch result {
             case .success(let url):
                 guard url.pathExtension.lowercased() == "ipsw" else {
-                    customError = "That file is not an .ipsw restore image."
+                    customError = L10n.t("That file is not an .ipsw restore image.")
                     return
                 }
                 customError = nil
@@ -178,7 +178,7 @@ struct InstallView: View {
         }
         .deskCard()
 
-        Button(customIPSW == nil ? installTitle : "Install from IPSW") {
+        Button(customIPSW == nil ? installTitle : L10n.t("Install from IPSW")) {
             if let ipsw = customIPSW {
                 installer.startCustom(ipsw: ipsw, name: name.isEmpty ? "Mac" : name, ramMB: ramGB * 1024, cpus: cpus)
             } else {
@@ -188,8 +188,8 @@ struct InstallView: View {
         .buttonStyle(DeskButtonStyle(enabled: jitReady && !Device.chipTooOld))
         .disabled(!jitReady || Device.chipTooOld)
         .padding(.top, 20)
-        Text(Device.chipTooOld ? Device.chipTooOldText : jitReady ? "Keep Henge open and the \(Device.name) plugged in. Needs about \(ByteText.string(UInt64(customIPSW == nil ? Installer.spaceNeeded(release) : Installer.newMacBytes))) free."
-                                : JITBootstrap.lastFailure ?? "Turn on JIT first. \(jit.automaticDescription)")
+        Text(Device.chipTooOld ? Device.chipTooOldText : jitReady ? L10n.t("Keep Henge open and the \(Device.name) plugged in. Needs about \(ByteText.string(UInt64(customIPSW == nil ? Installer.spaceNeeded(release) : Installer.newMacBytes))) free.")
+                                : JITBootstrap.lastFailure ?? L10n.t("Turn on JIT first. \(jit.automaticDescription)"))
             .font(.system(size: 13))
             .foregroundStyle(Desk.dim)
             .multilineTextAlignment(.center)
@@ -203,10 +203,10 @@ struct InstallView: View {
     }
 
     private var installTitle: String {
-        if Installer.haveImage(release) { return "Install" }
-        if Installer.downloadReady(release) { return "Continue Installation" }
-        if Installer.partSize(release) != nil { return "Resume Download" }
-        return "Download and Install"
+        if Installer.haveImage(release) { return L10n.t("Install") }
+        if Installer.downloadReady(release) { return L10n.t("Continue Installation") }
+        if Installer.partSize(release) != nil { return L10n.t("Resume Download") }
+        return L10n.t("Download and Install")
     }
 
     private var ipswTypes: [UTType] {
@@ -246,7 +246,10 @@ struct InstallView: View {
 
     // MARK: Going
 
-    private static let stages = ["Download", "Start installer", "Write macOS", "Check macOS", "Finish"]
+    private static var stages: [String] {
+        [L10n.t("Download"), L10n.t("Start installer"), L10n.t("Write macOS"),
+         L10n.t("Check macOS"), L10n.t("Finish")]
+    }
 
     private var stage: Int {
         switch installer.phase {
@@ -274,15 +277,15 @@ struct InstallView: View {
         let elapsed = Date().timeIntervalSince(stageStarted)
         guard stageSeen == stage, fraction > 0.03, fraction < 1, elapsed > 10 else { return nil }
         let minutes = Int((elapsed / fraction * (1 - fraction) / 60).rounded(.up))
-        return minutes <= 1 ? "About a minute left in this step" : "About \(minutes) minutes left in this step"
+        return minutes <= 1 ? L10n.t("About a minute left in this step") : L10n.t("About \(minutes) minutes left in this step")
     }
 
     private var progressNote: String {
         let what = customIPSW?.deletingPathExtension().lastPathComponent ?? release.name
         if case .downloading = installer.phase {
-            return "\(what) on this \(Device.name). You can hide Henge while it downloads; keep it open for the install."
+            return L10n.t("\(what) on this \(Device.name). You can hide Henge while it downloads; keep it open for the install.")
         }
-        return "\(what) on this \(Device.name). Keep Henge open."
+        return L10n.t("\(what) on this \(Device.name). Keep Henge open.")
     }
 
     @ViewBuilder private var progress: some View {
@@ -298,7 +301,7 @@ struct InstallView: View {
                 Text("\(Int(fraction * 100))%")
                     .font(.system(size: 66, weight: .bold))
                     .monospacedDigit()
-                Text(timeLeft ?? "Step \(stage + 1) of \(Self.stages.count)")
+                Text(timeLeft ?? L10n.t("Step \(stage + 1) of \(Self.stages.count)"))
                     .font(.system(size: 15))
                     .foregroundStyle(Desk.dim)
                     .padding(.top, 2)

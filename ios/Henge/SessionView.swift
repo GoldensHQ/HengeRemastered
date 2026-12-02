@@ -480,10 +480,10 @@ struct SessionView: View {
 
     private var phase: String {
         switch state {
-        case 0: return error == nil ? "Starting…" : "Not started"
-        case 1: return userCode ? "macOS is running" : "Booting"
-        case 3: return "Finishing shutdown…"
-        default: return "Stopped (\(String(cString: henge_vm_exit_reason())))"
+        case 0: return error == nil ? L10n.t("Starting…") : L10n.t("Not started")
+        case 1: return userCode ? L10n.t("macOS is running") : L10n.t("Booting")
+        case 3: return L10n.t("Finishing shutdown…")
+        default: return L10n.t("Stopped (\(String(cString: henge_vm_exit_reason())))")
         }
     }
 
@@ -493,9 +493,9 @@ struct SessionView: View {
                 Section(phase) {
                     LabeledContent("CPUs on", value: "\(cpusOn) of \(cpus)")
                     LabeledContent("Temperature", value: Self.thermalLabel(thermalState))
-                    LabeledContent("Translated blocks", value: String(format: "%.1f M/s", blocksPerSecond / 1e6))
-                    LabeledContent("Network frames", value: "\(framesOut) out, \(framesIn) in")
-                    LabeledContent("Up", value: "\(Int(Date().timeIntervalSince(started))) s")
+                    LabeledContent("Translated blocks", value: String(format: L10n.t("%.1f M/s"), blocksPerSecond / 1e6))
+                    LabeledContent("Network frames", value: L10n.t("\(framesOut) out, \(framesIn) in"))
+                    LabeledContent("Up", value: L10n.t("\(Int(Date().timeIntervalSince(started))) s"))
                 }
                 Section("Guest CPUs") {
                     Picker("Active CPUs", selection: $cpuCap) {
@@ -522,13 +522,13 @@ struct SessionView: View {
                     }
                     .pickerStyle(.segmented)
                     Toggle("Sharp edges", isOn: $sharpCursor)
-                    LabeledContent("Scroll speed", value: String(format: "%.1f×", scrollSpeed))
+                    LabeledContent("Scroll speed", value: String(format: L10n.t("%.1f×"), scrollSpeed))
                     Slider(value: $scrollSpeed, in: 0.1...1.5)
                     Text("The Mac supplies a small pointer image. Enlarging it can look blurry; 1× is the sharpest on an iPad. Scroll speed changes apply immediately.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Sharing") {
-                    LabeledContent("Clipboard and folder", value: helperRunning ? "On" : "Not set up")
+                    LabeledContent("Clipboard and folder", value: helperRunning ? L10n.t("On") : L10n.t("Not set up"))
                     if !helperRunning {
                         Button("Type the Set Up Command") {
                             showDetails = false
@@ -578,11 +578,11 @@ struct SessionView: View {
 
     private static func thermalLabel(_ state: ProcessInfo.ThermalState) -> String {
         switch state {
-        case .nominal: return "Normal"
-        case .fair: return "Warm"
-        case .serious: return "Hot — performance reduced"
-        case .critical: return "Critical"
-        @unknown default: return "Unknown"
+        case .nominal: return L10n.t("Normal")
+        case .fair: return L10n.t("Warm")
+        case .serious: return L10n.t("Hot — performance reduced")
+        case .critical: return L10n.t("Critical")
+        @unknown default: return L10n.t("Unknown")
         }
     }
 
@@ -616,7 +616,7 @@ struct SessionView: View {
         }
         guard !Task.isCancelled else { return }
         if waitedForStop > 30 {
-            error = "The previous Mac is still shutting down. Wait a moment and start it again."
+            error = L10n.t("The previous Mac is still shutting down. Wait a moment and start it again.")
             return
         }
         UIApplication.shared.isIdleTimerDisabled = true
@@ -624,7 +624,7 @@ struct SessionView: View {
         let ram = GuestMemory.prepare(mac)
         HengeLog.log("session", "available memory \(henge_available_memory() >> 20) MB")
         guard ram >= 1024 else {
-            error = "There is not room for this Mac's memory: it needs a few GB of free storage."
+            error = L10n.t("There is not room for this Mac's memory: it needs a few GB of free storage.")
             return
         }
         var buffer = [CChar](repeating: 0, count: 256)

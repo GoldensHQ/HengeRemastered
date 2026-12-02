@@ -9,19 +9,19 @@ struct StoppedMacView: View {
 
     private var title: String {
         switch outcome {
-        case Int32(HENGE_VM_OUTCOME_SHUTDOWN.rawValue): return "Mac shut down"
-        case Int32(HENGE_VM_OUTCOME_RESTART.rawValue): return "Mac requested a restart"
-        case Int32(HENGE_VM_OUTCOME_HOST_STOP.rawValue): return "Mac stopped"
-        default: return "Mac stopped unexpectedly"
+        case Int32(HENGE_VM_OUTCOME_SHUTDOWN.rawValue): return L10n.t("Mac shut down")
+        case Int32(HENGE_VM_OUTCOME_RESTART.rawValue): return L10n.t("Mac requested a restart")
+        case Int32(HENGE_VM_OUTCOME_HOST_STOP.rawValue): return L10n.t("Mac stopped")
+        default: return L10n.t("Mac stopped unexpectedly")
         }
     }
 
     private var detail: String {
-        let next = "You can start this Mac again or return to your Macs."
+        let next = L10n.t("You can start this Mac again or return to your Macs.")
         switch outcome {
         case Int32(HENGE_VM_OUTCOME_SHUTDOWN.rawValue), Int32(HENGE_VM_OUTCOME_HOST_STOP.rawValue): return next
-        case Int32(HENGE_VM_OUTCOME_RESTART.rawValue): return "The Mac is ready to start again."
-        default: return "The Mac stopped: \(reason). " + next
+        case Int32(HENGE_VM_OUTCOME_RESTART.rawValue): return L10n.t("The Mac is ready to start again.")
+        default: return L10n.t("The Mac stopped: \(reason). You can start this Mac again or return to your Macs.")
         }
     }
 

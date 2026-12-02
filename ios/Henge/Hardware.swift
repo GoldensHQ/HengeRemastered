@@ -5,7 +5,7 @@ import GameController
 /// What this device is, for what the app says and suggests.
 enum Device {
     static let isPad = UIDevice.current.userInterfaceIdiom == .pad
-    static let name = isPad ? "iPad" : "iPhone"
+    static var name: String { isPad ? L10n.t("iPad") : L10n.t("iPhone") }
 
     /// A Mac's screen that fills this device on its side: 1920 wide, as tall as the shape asks. iPads and
     /// squarer phones (iPhone Duo, about 1.46:1) would get bars above and below at 16:9. Phones wider
@@ -47,8 +47,8 @@ enum Device {
 
     /// What a choice risks on this device, if anything. An install always gets at least 2 GB (Installer.install).
     static func memoryNote(_ gb: Int) -> String? {
-        if gb < 4 { return "macOS has little room under 4 GB, so it can be very slow." }
-        if gb > suggestedRAMGB { return "More than \(suggestedRAMGB) GB is a lot for this \(name): iOS may close Henge when macOS gets busy." }
+        if gb < 4 { return L10n.t("macOS has little room under 4 GB, so it can be very slow.") }
+        if gb > suggestedRAMGB { return L10n.t("More than \(suggestedRAMGB) GB is a lot for this \(name): iOS may close Henge when macOS gets busy.") }
         return nil
     }
 
@@ -61,7 +61,7 @@ enum Device {
         return major < 13
     }()
 
-    static let chipTooOldText = "macOS won't run on this \(name). Henge needs an A14 or M1 chip or newer."
+    static var chipTooOldText: String { L10n.t("macOS won't run on this \(name). Henge needs an A14 or M1 chip or newer.") }
 
     /// What this device is called and the chip it has, for a Mac that reports its host
     /// (MacSettingsView → About This Mac). The table and the icon-snapping live in

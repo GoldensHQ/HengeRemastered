@@ -11,21 +11,22 @@ struct SettingsView: View {
     @AppStorage(VolumeClicks.swapKey) private var swapButtons = false
     @AppStorage(PhysicalMouseButtons.swapKey) private var swapMouseButtons = false
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
+    @AppStorage(AppLanguage.key) private var language = AppLanguage.system
     @AppStorage(InstantResume.key) private var instantResume = false
     @AppStorage(MacAppsFeature.key) private var macApps = false
 
     /// The second footer paragraph: how you click, given the selected input mode.
     private var inputDescription: String {
         if inputMode == .touchscreen {
-            return "Tap to click once. Tap then hold to begin dragging. Quickly tap with two fingers to right-click."
+            return L10n.t("Tap to click once. Tap then hold to begin dragging. Quickly tap with two fingers to right-click.")
         }
         switch volumeMode {
         case .delayHold:
-            return "Delay hold waits to see if you're holding or just clicking the volume button, which results in all clicks being ~0.5s long."
+            return L10n.t("Delay hold waits to see if you're holding or just clicking the volume button, which results in all clicks being ~0.5s long.")
         case .tapThenDrag:
-            return "Tap then drag waits to see if you're holding or just clicking the volume button, but it unconditionally sends a single click regardless of whether you tap or hold, which results in shorter clicks at the cost of sending a click before holding."
+            return L10n.t("Tap then drag waits to see if you're holding or just clicking the volume button, but it unconditionally sends a single click regardless of whether you tap or hold, which results in shorter clicks at the cost of sending a click before holding.")
         case .intercept:
-            return "Activates the camera in order to intercept volume keys properly. This causes the volume keys to behave in the same way a mouse's buttons do, but it causes higher temperatures, as the camera is always on."
+            return L10n.t("Activates the camera in order to intercept volume keys properly. This causes the volume keys to behave in the same way a mouse's buttons do, but it causes higher temperatures, as the camera is always on.")
         }
     }
 
@@ -172,6 +173,20 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 } header: {
                     Label("Features", systemImage: "sparkles")
+                }
+                .listRowBackground(Desk.card)
+
+                Section {
+                    Picker(selection: $language) {
+                        ForEach(AppLanguage.allCases) { Text($0.menuTitle).tag($0) }
+                    } label: {
+                        DeskGlyphLabel(title: "Language", systemName: "globe", tint: Color(red: 0.2, green: 0.55, blue: 0.85))
+                    }
+                    .onChange(of: language) { AppLanguage.apply($0) }
+                    Text("Follows the device language. Changing language updates Henge immediately.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } header: {
+                    Label("Language", systemImage: "globe")
                 }
                 .listRowBackground(Desk.card)
 

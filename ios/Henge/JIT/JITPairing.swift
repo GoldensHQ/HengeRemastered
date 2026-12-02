@@ -79,7 +79,7 @@ import UserNotifications
         guard Self.isSupported, !active, session == nil else { return }
         var error: UnsafeMutablePointer<CChar>?
         guard let session = husk_rppairing_new(Self.hostName, &error) else {
-            fail(Self.take(error) ?? "Henge could not open its pairing port.")
+            fail(Self.take(error) ?? L10n.t("Henge could not open its pairing port."))
             return
         }
         self.session = session
@@ -95,7 +95,7 @@ import UserNotifications
         beginBackground()
         deadline = Timer.scheduledTimer(withTimeInterval: Self.timeout, repeats: false) { _ in
             MainActor.assumeIsolated {
-                OnDevicePairing.shared.cancel(reason: "Pairing timed out. Try again when you are ready to pair from Settings.")
+                OnDevicePairing.shared.cancel(reason: L10n.t("Pairing timed out. Try again when you are ready to pair from Settings."))
             }
         }
 
@@ -140,12 +140,12 @@ import UserNotifications
         log("code shown")
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), let task = continued as? BGContinuedProcessingTask {
-            task.updateTitle("Pairing code \(pin)", subtitle: "Enter it on this \(Self.deviceKind) to pair with Henge")
+            task.updateTitle(L10n.t("Pairing code \(pin)"), subtitle: L10n.t("Enter it on this \(Self.deviceKind) to pair with Henge"))
             task.progress.completedUnitCount = 1
         }
         #endif
         if UIApplication.shared.applicationState != .active {
-            notify("Henge pairing code: \(pin)", body: "Enter this code on your \(Self.deviceKind) to finish pairing.")
+            notify(L10n.t("Henge pairing code: \(pin)"), body: L10n.t("Enter this code on your \(Self.deviceKind) to finish pairing."))
         }
     }
 
@@ -160,19 +160,19 @@ import UserNotifications
             do {
                 guard let data else { throw NSError(domain: "HengeJIT", code: 20) }
                 try JITCoordinator.shared.storeOnDevicePairing(data)
-                phase = .paired(device: device ?? "this \(Self.deviceKind)")
+                phase = .paired(device: device ?? L10n.t("this \(Self.deviceKind)"))
                 log("paired")
                 if UIApplication.shared.applicationState != .active {
-                    notify("Paired with Henge", body: "Return to Henge to finish setting up JIT.")
+                    notify(L10n.t("Paired with Henge"), body: L10n.t("Return to Henge to finish setting up JIT."))
                 }
                 endBackground(success: true)
             } catch {
-                fail("Pairing finished, but Henge could not save the pairing file.")
+                fail(L10n.t("Pairing finished, but Henge could not save the pairing file."))
             }
         case 2:
             endBackground(success: false)
         default:
-            fail(message.map { "Pairing failed: \($0)" } ?? "Pairing failed. Try again.")
+            fail(message.map { L10n.t("Pairing failed: \($0)") } ?? L10n.t("Pairing failed. Try again."))
         }
     }
 
@@ -184,7 +184,7 @@ import UserNotifications
         endBackground(success: false)
     }
 
-    static var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+    static var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? L10n.t("iPad") : L10n.t("iPhone") }
 
     nonisolated private static func take(_ string: UnsafeMutablePointer<CChar>?) -> String? {
         guard let string else { return nil }
@@ -224,8 +224,8 @@ import UserNotifications
         guard active else { return }
         log("advertising failed error=\(error)")
         fail(error == DNSServiceErrorType(kDNSServiceErr_PolicyDenied)
-             ? "Henge needs Local Network access to pair. Allow it in Settings › Apps › Henge, then try again."
-             : "Henge could not announce itself on the local network. Check that Wi-Fi is on, then try again.")
+             ? L10n.t("Henge needs Local Network access to pair. Allow it in Settings › Apps › Henge, then try again.")
+             : L10n.t("Henge could not announce itself on the local network. Check that Wi-Fi is on, then try again."))
     }
 
     private func stopAdvertising() {
@@ -247,8 +247,7 @@ import UserNotifications
             MainActor.assumeIsolated {
                 let pairing = OnDevicePairing.shared
                 if pairing.continued == nil && pairing.active {
-                    pairing.cancel(reason: "iOS stopped Henge in the background before pairing finished. "
-                                         + "Try again, and pair from Settings straight away.")
+                    pairing.cancel(reason: L10n.t("iOS stopped Henge in the background before pairing finished. Try again, and pair from Settings straight away."))
                 }
                 pairing.endGrace()
             }
@@ -272,8 +271,8 @@ import UserNotifications
             guard ok else { log("register refused"); backgroundLimited = true; return }
             registered = identifier
         }
-        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: "Pairing with Henge",
-                                                       subtitle: "Settings › Privacy & Security › Developer Mode")
+        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: L10n.t("Pairing with Henge"),
+                                                       subtitle: L10n.t("Settings › Privacy & Security › Developer Mode"))
         request.strategy = .fail
         do {
             try BGTaskScheduler.shared.submit(request)
@@ -290,13 +289,13 @@ import UserNotifications
         continued = task
         task.progress.totalUnitCount = 2
         if case .pin(let pin) = phase {
-            task.updateTitle("Pairing code \(pin)", subtitle: "Enter it on this \(Self.deviceKind) to pair with Henge")
+            task.updateTitle(L10n.t("Pairing code \(pin)"), subtitle: L10n.t("Enter it on this \(Self.deviceKind) to pair with Henge"))
             task.progress.completedUnitCount = 1
         }
         task.expirationHandler = {
             DispatchQueue.main.async {
                 OnDevicePairing.shared.continued = nil
-                OnDevicePairing.shared.cancel(reason: "iOS stopped the pairing in the background. Try again.")
+                OnDevicePairing.shared.cancel(reason: L10n.t("iOS stopped the pairing in the background. Try again."))
             }
         }
         log("continued-processing running")

@@ -40,20 +40,20 @@ struct MacApp: Identifiable, Hashable {
     var verdict: (title: String, detail: String) {
         switch UInt32(kind) {
         case HENGE_TL_PROGRAM.rawValue:
-            return ("Runs without macOS (experimental)",
-                    "A program without windows: Henge loads it into itself and runs it, with no Mac started.")
+            return (L10n.t("Runs without macOS (experimental)"),
+                    L10n.t("A program without windows: Henge loads it into itself and runs it, with no Mac started."))
         case HENGE_TL_SWIFTUI.rawValue:
-            return ("Not yet: a SwiftUI app",
-                    "iOS has the SwiftUI it calls, but starting it as an app inside Henge isn't done yet. It runs in a Mac.")
+            return (L10n.t("Not yet: a SwiftUI app"),
+                    L10n.t("iOS has the SwiftUI it calls, but starting it as an app inside Henge isn't done yet. It runs in a Mac."))
         case HENGE_TL_CATALYST.rawValue:
-            return ("Not yet: a Mac Catalyst app",
-                    "It's built from an iPad app's code, so most of what it calls exists on iOS, but starting it inside Henge isn't done yet. It runs in a Mac.")
+            return (L10n.t("Not yet: a Mac Catalyst app"),
+                    L10n.t("It's built from an iPad app's code, so most of what it calls exists on iOS, but starting it inside Henge isn't done yet. It runs in a Mac."))
         case HENGE_TL_APPKIT.rawValue:
-            return ("Experimental: an AppKit app",
-                    "It draws its windows with AppKit, which iOS doesn't have; Henge stands in its own. Made for browsers built on Chromium (Chromium, apps built with Electron or CEF); others may stop early.")
+            return (L10n.t("Experimental: an AppKit app"),
+                    L10n.t("It draws its windows with AppKit, which iOS doesn't have; Henge stands in its own. Made for browsers built on Chromium (Chromium, apps built with Electron or CEF); others may stop early."))
         default:
-            return ("Intel only",
-                    "It has no Apple silicon code. A Mac with Rosetta runs it; Henge can't yet.")
+            return (L10n.t("Intel only"),
+                    L10n.t("It has no Apple silicon code. A Mac with Rosetta runs it; Henge can't yet."))
         }
     }
 
@@ -93,7 +93,7 @@ final class MacAppsStore: ObservableObject {
     /// A .dmg (its apps and programs are copied out), an .app, or a lone program.
     func bring(in url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
-        busy = "Bringing in \(url.lastPathComponent)…"
+        busy = L10n.t("Bringing in \(url.lastPathComponent)…")
         problem = nil
         let folder = Self.folder
         Task.detached(priority: .userInitiated) {
@@ -111,7 +111,7 @@ final class MacAppsStore: ObservableObject {
                 do { try FileManager.default.copyItem(at: url, to: to) } catch { trouble = error.localizedDescription }
                 if trouble == nil, MacApp(url: to) == nil {
                     try? FileManager.default.removeItem(at: to)
-                    trouble = "\(url.lastPathComponent) isn't a Mac app or program."
+                    trouble = L10n.t("\(url.lastPathComponent) isn't a Mac app or program.")
                 }
             }
             let found = trouble
@@ -125,7 +125,7 @@ final class MacAppsStore: ObservableObject {
 
     func addSamples() {
         guard let samples = Bundle.main.url(forResource: "tl-samples", withExtension: "dmg") else {
-            problem = "This build has no sample programs."
+            problem = L10n.t("This build has no sample programs.")
             return
         }
         bring(in: samples)
@@ -285,7 +285,7 @@ struct MacAppRunView: View {
             HengeLog.log("macapps", "\(exe) returned \(rc)\(why.isEmpty ? "" : ": \(why)")")
             await MainActor.run {
                 output = String(text.suffix(20000))
-                result = rc == -1 && !why.isEmpty ? "Could not run it: \(why)" : "Finished with code \(rc)."
+                result = rc == -1 && !why.isEmpty ? L10n.t("Could not run it: \(why)") : L10n.t("Finished with code \(rc).")
                 running = false
             }
         }
