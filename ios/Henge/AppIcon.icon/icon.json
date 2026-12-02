@@ -3,44 +3,57 @@
     {
       "layers" : [
         {
+          "name" : "l0",
           "glass" : true,
-          "image-name" : "l0.png",
-          "name" : "Front window"
+          "image-name" : "l0.png"
         }
       ],
-      "shadow" : {
-        "kind" : "layer-color",
-        "opacity" : 0.42
+      "translucency" : {
+        "value" : 0.5,
+        "enabled" : false
       },
       "specular" : true,
-      "translucency" : {
-        "enabled" : false,
-        "value" : 0.4
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.55000000000000004
       }
     },
     {
-      "layers" : [
-        {
-          "glass" : true,
-          "image-name" : "l1.png",
-          "name" : "Back window"
-        }
-      ],
-      "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.35
-      },
-      "specular" : true,
       "translucency" : {
         "enabled" : true,
-        "value" : 0.28
-      }
+        "value" : 0.29999999999999999
+      },
+      "specular" : true,
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.55000000000000004
+      },
+      "layers" : [
+        {
+          "name" : "l1",
+          "glass" : true,
+          "image-name" : "l1.png"
+        }
+      ]
     }
   ],
-  "fill" : {
-    "automatic-gradient" : "display-p3:0.18,0.08,0.42,1.00000"
-  },
   "supported-platforms" : {
     "squares" : "shared"
+  },
+  "fill" : {
+    "orientation" : {
+      "start" : {
+        "x" : 0.5,
+        "y" : 0
+      },
+      "stop" : {
+        "x" : 0.5,
+        "y" : 1
+      }
+    },
+    "linear-gradient" : [
+      "display-p3:0.03922,0.05882,0.17647,1.00000",
+      "display-p3:0.29804,0.10196,0.62745,1.00000"
+    ]
   }
 }
