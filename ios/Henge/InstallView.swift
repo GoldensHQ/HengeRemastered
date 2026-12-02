@@ -54,7 +54,7 @@ struct InstallView: View {
     // MARK: Choosing
 
     @ViewBuilder private var chooser: some View {
-        DeskHeading("Version")
+        DeskHeading("Version", symbol: "apple.logo")
         VStack(spacing: 0) {
             ForEach(MacOSRelease.all) { r in
                 HStack(spacing: 0) {
@@ -62,9 +62,7 @@ struct InstallView: View {
                         .buttonStyle(.plain)
                     if (Installer.haveImage(r) || Installer.partSize(r) != nil) && !installer.busy { // restore images are 15-25 GB: deleting one should be easy to find
                         Button { confirmDeleteDownload = r } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(Desk.dim)
+                            DeskGlyph(systemName: "trash.fill", tint: Desk.bad.opacity(0.85), size: 28, symbolSize: 12)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
@@ -85,7 +83,8 @@ struct InstallView: View {
                 if customIPSW == nil { pickingIPSW = true }
                 else { customIPSW = nil }
             } label: {
-                HStack {
+                HStack(spacing: 12) {
+                    DeskGlyph(systemName: "doc.badge.gearshape", tint: Color(red: 0.45, green: 0.5, blue: 0.6))
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Custom IPSW…").font(.system(size: 16, weight: .medium)).foregroundStyle(Desk.text)
                         if let url = customIPSW {
@@ -95,7 +94,12 @@ struct InstallView: View {
                         }
                     }
                     Spacer()
-                    if customIPSW != nil { Image(systemName: "checkmark").font(.system(size: 15, weight: .bold)).foregroundStyle(Desk.accentLight) }
+                    if customIPSW != nil {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(Desk.accentLight)
+                            .symbolRenderingMode(.hierarchical)
+                    }
                 }
                 .padding(.horizontal, 17)
                 .padding(.vertical, 12)
@@ -140,7 +144,7 @@ struct InstallView: View {
                 .padding(.top, 8)
         }
 
-        DeskHeading("New Mac")
+        DeskHeading("New Mac", symbol: "macwindow.badge.plus")
         VStack(spacing: 0) {
             TextField("Name", text: $name)
                 .font(.system(size: 16))
@@ -211,7 +215,8 @@ struct InstallView: View {
     }
 
     private func versionRow(_ r: MacOSRelease) -> some View {
-        HStack {
+        HStack(spacing: 12) {
+            DeskGlyph(systemName: r.glyph, tint: r.glyphTint)
             VStack(alignment: .leading, spacing: 2) {
                 Text(r.name).font(.system(size: 16, weight: .medium)).foregroundStyle(Desk.text)
                 if let size = Installer.imageSize(r) {
@@ -227,7 +232,12 @@ struct InstallView: View {
                 Text(r.note).font(.system(size: 13)).foregroundStyle(Desk.dim)
             }
             Spacer()
-            if release == r { Image(systemName: "checkmark").font(.system(size: 15, weight: .bold)).foregroundStyle(Desk.accentLight) }
+            if release == r {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Desk.accentLight)
+                    .symbolRenderingMode(.hierarchical)
+            }
         }
         .padding(.horizontal, 17)
         .padding(.vertical, 12)

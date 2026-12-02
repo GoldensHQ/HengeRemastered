@@ -13,7 +13,7 @@
 # second run is incremental. CARGO_TARGET_DIR is set there too, so cargo never
 # writes into third_party/.
 #
-# Tools: Xcode 27+, xcodegen, meson, ninja, pkg-config, cmake, python3, curl,
+# Tools: Xcode 26+, xcodegen, meson, ninja, pkg-config, cmake, python3, curl,
 # git and rustup with the aarch64-apple-ios target. On Homebrew:
 #   brew install xcodegen meson ninja pkg-config cmake rustup
 set -euo pipefail

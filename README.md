@@ -80,7 +80,7 @@ Then a Henge folder in the Mac's home folder is the same folder as Files › Hen
 
 To use Henge, install the [latest release](https://github.com/Leviidev/Henge/releases). Every change lands on `main` as it's made, so `main` can be unfinished between releases.
 
-On a Mac with Xcode 27 or later, `xcodegen`, `meson`, `ninja`, `pkg-config`, `cmake` and a Rust toolchain with the `aarch64-apple-ios` target (Homebrew's `rust`
+On a Mac with Xcode 26 or later, `xcodegen`, `meson`, `ninja`, `pkg-config`, `cmake` and a Rust toolchain with the `aarch64-apple-ios` target (Homebrew's `rust`
 ships it; with rustup, `rustup target add aarch64-apple-ios`):
 
 ```bash

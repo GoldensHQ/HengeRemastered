@@ -6,6 +6,7 @@ import GameController
 /// A keyboard, trackpad or mouse attached to an iPad works throughout.
 struct SessionView: View {
     let mac: VirtualMac
+    var sessionNamespace: Namespace.ID? = nil
     let close: () -> Void
 
     @StateObject private var display = DisplayRouter()
@@ -62,7 +63,12 @@ struct SessionView: View {
             ZStack(alignment: .topLeading) {
                 (landscape || zoomed ? Color.black : Desk.page)
                 // One view in every layout: it holds the layer the engine draws into.
-                BootDisplay(display: display, role: .device)
+                BootDisplay(
+                    display: display,
+                    role: .device,
+                    matchedNamespace: sessionNamespace,
+                    matchedID: DeskMotion.screenNamespace + "." + mac.id.uuidString
+                )
                     .opacity(display.isExternal ? 0 : 1)
                     .overlay {
                         if display.isExternal && state != 2 {

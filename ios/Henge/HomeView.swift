@@ -8,10 +8,13 @@ struct HomeView: View {
     @ObservedObject private var installer = Installer.shared
     @Binding var running: VirtualMac?
     @Binding var tab: RootView.Tab
+    var sessionNamespace: Namespace.ID
+    var sessionActive = false
     @State private var picking = false
     @State private var jitReady = JITBootstrap.ready
     @State private var chosen: UUID?
     @State private var showMacApps = false
+    @State private var jitJustOn = false
     @AppStorage(MacAppsFeature.key) private var macApps = false
 
     /// The Mac on show: the one picked, or the one used last.
@@ -25,13 +28,22 @@ struct HomeView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     notices
+                    if !jitReady {
+                        JITNeededBanner(note: shortJITReason, turnOn: { jit.enable() })
+                            .transition(.asymmetric(
+                                insertion: .opacity.combined(with: .move(edge: .top)),
+                                removal: .opacity.combined(with: .scale(scale: 0.96))
+                            ))
+                    }
                     if let mac {
-                        MacHero(mac: mac, jitReady: jitReady, start: { running = mac }, turnOnJIT: { jit.enable() },
-                                jitNote: jitReady ? nil : (JITBootstrap.lastFailure ?? jit.automaticDescription))
-                        HStack(spacing: 10) {
-                            FactTile(title: "Disk", value: ByteText.string(UInt64(max(mac.bytesUsed, 0))))
-                            FactTile(title: "Last used", value: mac.lastUsedText)
-                        }
+                        MacHero(mac: mac, jitReady: jitReady, jitJustOn: jitJustOn,
+                                sessionNamespace: sessionNamespace,
+                                sessionActive: sessionActive,
+                                start: {
+                                    DeskMotion.softImpact()
+                                    withAnimation(DeskMotion.session) { running = mac }
+                                },
+                                jitReason: jitReady ? nil : shortJITReason)
                         others(besides: mac)
                     } else {
                         firstMac
@@ -40,18 +52,29 @@ struct HomeView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
                 .deskColumn()
+                .animation(DeskMotion.jit, value: jitReady)
             }
             .background(Desk.page)
-            .navigationTitle("Henge Remastered")
+            .navigationTitle("Henge")
             .navigationDestination(for: VirtualMac.self) { MacSettingsView(mac: $0) }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
-                        Button("Install macOS…") { tab = .install }
-                        Button("Bring in a Mac from a computer…") { picking = true }
-                        if macApps { Button("Mac Apps…") { showMacApps = true } }
+                        Button { tab = .install } label: {
+                            Label("Install macOS…", systemImage: "arrow.down.circle")
+                        }
+                        Button { picking = true } label: {
+                            Label("Bring in a Mac from a computer…", systemImage: "square.and.arrow.down")
+                        }
+                        if macApps {
+                            Button { showMacApps = true } label: {
+                                Label("Mac Apps…", systemImage: "shippingbox")
+                            }
+                        }
                     } label: {
-                        Image(systemName: "plus")
+                        Image(systemName: "plus.circle.fill")
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(Desk.accentLight)
                     }
                     .accessibilityLabel("Add a Mac")
                 }
@@ -62,11 +85,33 @@ struct HomeView: View {
             .sheet(isPresented: $showMacApps) { MacAppsView() }
             .task {
                 while !Task.isCancelled { // the region may be claimed after a hand-off to StikDebug
-                    jitReady = JITBootstrap.ready
+                    let ready = JITBootstrap.ready
+                    if ready && !jitReady {
+                        withAnimation(DeskMotion.jit) {
+                            jitReady = true
+                            jitJustOn = true
+                        }
+                        DeskMotion.mediumImpact()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                            withAnimation(DeskMotion.jit) { jitJustOn = false }
+                        }
+                    } else if ready != jitReady {
+                        withAnimation(DeskMotion.jit) { jitReady = ready }
+                    }
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
             }
         }
+    }
+
+    /// One line for the home banner / disabled Start — not the full setup prose.
+    private var shortJITReason: String {
+        if let failure = JITBootstrap.lastFailure, !failure.isEmpty {
+            // Keep the banner short: first sentence or ~80 chars.
+            let first = failure.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: true).first.map(String.init) ?? failure
+            return first.count > 90 ? String(first.prefix(87)) + "…" : first
+        }
+        return jit.automaticDescription
     }
 
     @ViewBuilder private var notices: some View {
@@ -88,19 +133,71 @@ struct HomeView: View {
     }
 
     private var firstMac: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "macwindow.on.rectangle")
-                .font(.system(size: 54, weight: .light))
-                .foregroundStyle(Desk.accentLight)
-                .frame(maxWidth: .infinity)
-                .frame(height: 190)
-                .background(Desk.raised.opacity(0.5), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            Text("No Mac yet").font(.system(size: 24, weight: .bold))
-            Text("Install macOS on this \(Device.name), or bring in a Mac made on a computer.")
-                .font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
-            Button("Install macOS") { tab = .install }.buttonStyle(DeskButtonStyle())
-            Button("Bring in a Mac") { picking = true }
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(Desk.accentLight)
+        VStack(spacing: 18) {
+            TimelineView(.animation(minimumInterval: 1 / 20, paused: sessionActive)) { timeline in
+                let pulse = 0.55 + 0.12 * sin(timeline.date.timeIntervalSinceReferenceDate / 2.4)
+                ZStack {
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.04, green: 0.06, blue: 0.18),
+                            Color(red: 0.30, green: 0.10, blue: 0.63).opacity(0.85 + 0.15 * pulse)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    VStack(spacing: 14) {
+                        Image(systemName: "desktopcomputer")
+                            .font(.system(size: 56, weight: .ultraLight))
+                            .foregroundStyle(.white.opacity(0.85 + 0.1 * pulse))
+                            .symbolRenderingMode(.hierarchical)
+                            .scaleEffect(0.98 + 0.02 * pulse)
+                        Text("macOS on this \(Device.name)")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.72))
+                    }
+                    .padding(.vertical, 28)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 220)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
+
+            VStack(spacing: 8) {
+                Text("No Mac yet")
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(Desk.text)
+                Text("Install macOS here, or bring in a Mac you made on a computer.")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Desk.dim)
+                    .multilineTextAlignment(.center)
+            }
+
+            VStack(spacing: 10) {
+                Button {
+                    tab = .install
+                } label: {
+                    Label("Install macOS", systemImage: "arrow.down.circle.fill")
+                }
+                .buttonStyle(DeskButtonStyle())
+                Button {
+                    picking = true
+                } label: {
+                    Label {
+                        Text("Bring in a Mac")
+                            .font(.system(size: 17, weight: .semibold))
+                    } icon: {
+                        Image(systemName: "square.and.arrow.down.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .foregroundStyle(Desk.text)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 54)
+                    .background(Desk.raised, in: Capsule())
+                    .overlay(Capsule().stroke(Desk.hairline, lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(14)
         .deskCard(radius: 30)
@@ -113,7 +210,8 @@ struct HomeView: View {
             VStack(spacing: 0) {
                 ForEach(rest) { other in
                     Button { chosen = other.id } label: {
-                        HStack {
+                        HStack(spacing: 12) {
+                            DeskGlyph(systemName: "macwindow", tint: Desk.accent)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(other.name).font(.system(size: 16, weight: .medium)).foregroundStyle(Desk.text)
                                 Text(other.summary).font(.system(size: 13)).foregroundStyle(Desk.dim)
@@ -130,6 +228,38 @@ struct HomeView: View {
             }
             .deskCard()
         }
+    }
+}
+
+/// Home banner: JIT is required before a Mac can run.
+private struct JITNeededBanner: View {
+    let note: String
+    let turnOn: () -> Void
+
+    var body: some View {
+        Button(action: turnOn) {
+            HStack(alignment: .center, spacing: 12) {
+                DeskGlyph(systemName: "bolt.badge.automatic.fill", tint: Desk.warn, size: 34, symbolSize: 16)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("JIT needed to run a Mac")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Desk.text)
+                    Text(note)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Desk.dim)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Text("Set up")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Desk.accentLight)
+            }
+            .padding(14)
+            .deskCard()
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens JIT setup")
     }
 }
 
@@ -157,28 +287,40 @@ extension VirtualMac {
 private struct MacHero: View {
     let mac: VirtualMac
     let jitReady: Bool
+    let jitJustOn: Bool
+    var sessionNamespace: Namespace.ID
+    var sessionActive = false
     let start: () -> Void
-    let turnOnJIT: () -> Void
-    let jitNote: String?
+    let jitReason: String?
     @AppStorage("henge.cpus") private var cpus = 4
+
+    private var canStart: Bool { jitReady }
+    private var startTitle: String {
+        if InstantResume.enabled && InstantResume.hasSave(for: mac) { return "Resume" }
+        return "Start"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             NavigationLink(value: mac) {
                 VStack(spacing: 0) {
-                    preview
-                    HStack {
-                        Text(mac.name).font(.system(size: 24, weight: .bold)).foregroundStyle(Desk.text).lineLimit(1)
-                        Spacer()
-                        Text(jitReady ? "JIT on" : "JIT off")
+                    LivingMacPreview(
+                        mac: mac,
+                        matchedNamespace: sessionNamespace,
+                        matchedID: DeskMotion.screenNamespace + "." + mac.id.uuidString,
+                        paused: sessionActive
+                    )
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(mac.name)
+                            .font(.system(size: 24, weight: .bold))
+                            .foregroundStyle(Desk.text)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(jitReady ? Desk.good : Desk.warn)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 5)
-                            .background((jitReady ? Desk.good : Desk.warn).opacity(0.13), in: Capsule())
-                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Desk.faint)
+                            .foregroundStyle(Desk.faint)
                     }
-                    .padding(.top, 15)
+                    .padding(.top, 16)
                     .padding(.horizontal, 5)
                     Text("\(mac.summary) · \(cpus) CPUs")
                         .font(.system(size: 15))
@@ -189,61 +331,45 @@ private struct MacHero: View {
                 }
             }
             .buttonStyle(.plain)
-            if jitReady {
-                Button(action: start) {
-                    if InstantResume.enabled && InstantResume.hasSave(for: mac) {
-                        Label("Resume", systemImage: "play.fill")
-                    } else {
-                        Label("Start", systemImage: "play.fill")
-                    }
+
+            Button(action: start) {
+                Label(startTitle, systemImage: "play.fill")
+            }
+            .buttonStyle(DeskButtonStyle(enabled: canStart))
+            .disabled(!canStart)
+            .scaleEffect(jitJustOn ? 1.03 : 1)
+            .shadow(color: canStart ? Desk.accent.opacity(jitJustOn ? 0.45 : 0) : .clear, radius: jitJustOn ? 16 : 0)
+            .animation(DeskMotion.jit, value: jitJustOn)
+            .animation(DeskMotion.jit, value: canStart)
+            .padding(.top, 16)
+
+            if !canStart, let jitReason {
+                Text(jitReason)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Desk.dim)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 5)
+                    .padding(.top, 10)
+                    .transition(.opacity)
+            } else if jitReady {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Desk.good)
+                        .frame(width: 7, height: 7)
+                        .scaleEffect(jitJustOn ? 1.6 : 1)
+                        .animation(DeskMotion.jit, value: jitJustOn)
+                    Text("JIT on")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Desk.dim)
+                    Spacer()
                 }
-                .buttonStyle(DeskButtonStyle())
-                .padding(.top, 15)
-            } else {
-                if let jitNote {
-                    Text(jitNote).font(.system(size: 13)).foregroundStyle(Desk.dim)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 5)
-                        .padding(.top, 10)
-                }
-                Button("Turn On JIT", action: turnOnJIT)
-                    .buttonStyle(DeskButtonStyle())
-                    .padding(.top, 15)
+                .padding(.horizontal, 5)
+                .padding(.top, 12)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .padding(14)
         .deskCard(radius: 30)
-    }
-
-    @ViewBuilder private var preview: some View {
-        ZStack {
-            Desk.raised.opacity(0.5)
-            if let image = UIImage(contentsOfFile: MacPreview.file(for: mac).path) {
-                Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
-            } else {
-                Image(systemName: "macwindow.on.rectangle")
-                    .font(.system(size: 46, weight: .light))
-                    .foregroundStyle(Desk.faint)
-            }
-        }
-        .aspectRatio(mac.aspect, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Desk.hairline, lineWidth: 0.5))
-        .accessibilityHidden(true)
-    }
-}
-
-private struct FactTile: View {
-    let title: String
-    let value: String
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 13)).foregroundStyle(Desk.dim)
-            Text(value).font(.system(size: 21, weight: .bold)).foregroundStyle(Desk.text).lineLimit(1).minimumScaleFactor(0.7)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(15)
-        .deskCard()
     }
 }
 
@@ -254,8 +380,8 @@ struct NoticeRow: View {
     var tint: Color = Desk.accentLight
 
     var body: some View {
-        HStack(spacing: 11) {
-            Image(systemName: symbol).foregroundStyle(tint)
+        HStack(spacing: 12) {
+            DeskGlyph(systemName: symbol, tint: tint)
             Text(text).font(.system(size: 15)).foregroundStyle(Desk.text).multilineTextAlignment(.leading)
             Spacer(minLength: 4)
             if let trailing { Text(trailing).font(.system(size: 15, weight: .semibold)).foregroundStyle(Desk.accentLight) }

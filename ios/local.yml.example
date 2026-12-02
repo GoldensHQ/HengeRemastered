@@ -1,0 +1,6 @@
+# Copy to local.yml (or edit local.yml) then: xcodegen generate
+settings:
+  base:
+    DEVELOPMENT_TEAM: YOUR_TEAM_ID
+    # Free personal Apple ID:
+    HENGE_ENTITLEMENTS: Henge/Henge.personal.entitlements

@@ -14,18 +14,22 @@ struct MacSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                DeskHeading("Name")
-                TextField("Name", text: $mac.name)
-                    .font(.system(size: 16))
-                    .submitLabel(.done)
-                    .padding(.horizontal, 17)
-                    .padding(.vertical, 14)
-                    .deskCard()
-                    .onSubmit(save)
+                DeskHeading("Name", symbol: "character.cursor.ibeam")
+                HStack(spacing: 12) {
+                    DeskGlyph(systemName: "macwindow", tint: Desk.accent)
+                    TextField("Name", text: $mac.name)
+                        .font(.system(size: 16))
+                        .submitLabel(.done)
+                }
+                .padding(.horizontal, 17)
+                .padding(.vertical, 14)
+                .deskCard()
+                .onSubmit(save)
 
-                DeskHeading("Memory")
+                DeskHeading("Memory", symbol: "memorychip")
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .firstTextBaseline) {
+                        DeskGlyph(systemName: "memorychip.fill", tint: Color(red: 0.2, green: 0.55, blue: 0.95), size: 34, symbolSize: 15)
                         Text("\(mac.ramMB / 1024) GB").font(.system(size: 26, weight: .bold))
                         Spacer()
                         Text(Entitlements.increasedMemory ? "Outside the app's limit once JIT is on" : "Used from free storage if needed")
@@ -40,9 +44,10 @@ struct MacSettingsView: View {
                 .padding(17)
                 .deskCard()
 
-                DeskHeading("Processors")
+                DeskHeading("Processors", symbol: "cpu")
                 Stepper(value: $cpus, in: 1...6) {
-                    HStack {
+                    HStack(spacing: 12) {
+                        DeskGlyph(systemName: "cpu.fill", tint: Color(red: 0.95, green: 0.4, blue: 0.35))
                         Text("CPUs").font(.system(size: 16))
                         Spacer()
                         Text("\(cpus)").font(.system(size: 16, weight: .semibold))
@@ -52,7 +57,7 @@ struct MacSettingsView: View {
                 .padding(.vertical, 10)
                 .deskCard()
 
-                DeskHeading("About This Mac")
+                DeskHeading("About This Mac", symbol: "info.circle")
                 VStack(alignment: .leading, spacing: 12) {
                     Toggle(isOn: Binding(get: { mac.reportHostIdentity ?? false }, set: {
                         mac.reportHostIdentity = $0
@@ -75,7 +80,7 @@ struct MacSettingsView: View {
                 .deskCard()
 
                 if Device.fittingScreen.height != 1080 {
-                    DeskHeading("Screen")
+                    DeskHeading("Screen", symbol: "display")
                     VStack(alignment: .leading, spacing: 12) {
                         Picker("Screen", selection: Binding(get: {
                             if mac.isRetina { return "retina" }
@@ -108,19 +113,27 @@ struct MacSettingsView: View {
                     .deskCard()
                 }
 
-                DeskHeading("Storage")
+                DeskHeading("Storage", symbol: "internaldrive")
                 VStack(spacing: 11) {
-                    HStack {
+                    HStack(spacing: 12) {
+                        DeskGlyph(systemName: "internaldrive.fill", tint: Color(red: 0.3, green: 0.65, blue: 0.55))
                         Text("\(ByteText.string(UInt64(max(mac.bytesUsed, 0)))) used").font(.system(size: 16))
                         Spacer()
                         Text("of \(ByteText.string(UInt64(max(mac.diskBytes, 0))))").font(.system(size: 16)).foregroundStyle(Desk.dim)
                     }
                     DeskBar(fraction: Double(mac.bytesUsed) / Double(max(mac.diskBytes, 1)))
+                    HStack(spacing: 12) {
+                        DeskGlyph(systemName: "clock.fill", tint: Color(red: 0.45, green: 0.5, blue: 0.6))
+                        Text("Last used").font(.system(size: 16))
+                        Spacer()
+                        Text(mac.lastUsedText).font(.system(size: 16)).foregroundStyle(Desk.dim)
+                    }
+                    .padding(.top, 4)
                 }
                 .padding(17)
                 .deskCard()
 
-                DeskHeading("Manage")
+                DeskHeading("Manage", symbol: "folder.badge.gearshape")
                 manage
             }
             .padding(.horizontal, 16)
@@ -170,7 +183,7 @@ struct MacSettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             divider
-            row("Delete this Mac", symbol: nil, tint: Desk.bad) { confirmDelete = true }
+            row("Delete this Mac", symbol: "trash.fill", tint: Desk.bad) { confirmDelete = true }
         }
         .deskCard()
     }
@@ -179,10 +192,17 @@ struct MacSettingsView: View {
 
     private func row(_ title: String, symbol: String?, tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack {
+            HStack(spacing: 12) {
+                if let symbol {
+                    DeskGlyph(systemName: symbol, tint: tint == Desk.bad ? Desk.bad : Desk.accent)
+                }
                 Text(title).font(.system(size: 16)).foregroundStyle(tint)
                 Spacer()
-                if let symbol { Image(systemName: symbol).foregroundStyle(tint) }
+                if symbol != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Desk.faint)
+                }
             }
             .padding(.horizontal, 17)
             .padding(.vertical, 14)

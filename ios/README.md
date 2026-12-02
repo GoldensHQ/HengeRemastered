@@ -2,7 +2,7 @@
 
 The Henge app on HengeVM's engine. Build: `ios/scripts/package_ipa.sh` (writes
 `~/Desktop/Henge.ipa`; `--trollstore` writes `Henge.tipa`, for TrollStore and
-TrollStore Lite, without the entitlements TrollStore bans). Needs Xcode 27 or later,
+TrollStore Lite, without the entitlements TrollStore bans). Needs Xcode 26 or later,
 xcodegen, meson, ninja, pkg-config, cmake and rustup for the first build:
 `ios/scripts/fetch_deps.sh` (also called by the packager) cross-compiles
 libffi/glib/libslirp from upstream, builds StikJIT from its own upstream, and

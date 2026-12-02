@@ -1,0 +1,6 @@
+# Defaults that local.yml can override (xcodegen: later includes win;
+# project.yml itself would override includes, so these keys live here).
+settings:
+  base:
+    HENGE_BUNDLE_IDENTIFIER: com.henge.app
+    HENGE_ENTITLEMENTS: Henge/Henge.entitlements

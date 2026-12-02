@@ -5,13 +5,13 @@ options:
     iOS: "17.0"
   createIntermediateGroups: true
 
+# defaults.yml first; local.yml overrides DEVELOPMENT_TEAM / HENGE_ENTITLEMENTS.
+include:
+  - path: defaults.yml
+  - path: local.yml
+
 settings:
   base:
-    # The app and its JIT helper follow this together (the helper's id sits under the app's).
-    HENGE_BUNDLE_IDENTIFIER: com.henge.app
-    # The app's entitlements file. Override on the xcodebuild command line (the JIT helper doesn't use it, so a
-    # personal team can sign the app with fewer entitlements without touching the helper).
-    HENGE_ENTITLEMENTS: Henge/Henge.entitlements
     ARCHS: arm64
     ONLY_ACTIVE_ARCH: YES
     ENABLE_BITCODE: NO
@@ -19,6 +19,16 @@ settings:
     SWIFT_OPTIMIZATION_LEVEL: "-O"
     GCC_OPTIMIZATION_LEVEL: "2"
     CLANG_C_LANGUAGE_STANDARD: c11
+
+schemes:
+  Henge:
+    build:
+      targets:
+        Henge: all
+        HengeJITHelper: [build]
+    run:
+      config: Debug
+      executable: Henge
 
 targets:
   Henge:
@@ -45,6 +55,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(HENGE_BUNDLE_IDENTIFIER)
         PRODUCT_NAME: Henge
+        INFOPLIST_KEY_CFBundleDisplayName: Henge Remastered
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         INFOPLIST_FILE: Henge/Info.plist

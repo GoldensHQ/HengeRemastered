@@ -43,28 +43,39 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var running: VirtualMac?
     @State private var tab = Tab.macs
+    @Namespace private var sessionNamespace
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
 
     var body: some View {
         ZStack {
             TabView(selection: $tab) {
-                HomeView(running: $running, tab: $tab)
-                    .tabItem { Label("Macs", systemImage: "macwindow") }
+                HomeView(running: $running, tab: $tab, sessionNamespace: sessionNamespace,
+                         sessionActive: running != nil)
+                    .tabItem { Label("Macs", systemImage: "macwindow.on.rectangle") }
                     .tag(Tab.macs)
                 InstallView()
-                    .tabItem { Label("Install", systemImage: "arrow.down.circle") }
+                    .tabItem { Label("Install", systemImage: "arrow.down.circle.fill") }
                     .tag(Tab.install)
                 SettingsView()
-                    .tabItem { Label("Settings", systemImage: "gearshape") }
+                    .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                     .tag(Tab.settings)
             }
             .tint(Desk.accentLight)
+            .opacity(running == nil ? 1 : 0.001) // keep layout for matchedGeometry; hide from interaction
+            .allowsHitTesting(running == nil)
             if let running {
-                SessionView(mac: running) { self.running = nil }
-                    .environment(\.colorScheme, .dark) // still dark while it fades out over a light page
-                    .transition(.opacity)
+                SessionView(mac: running, sessionNamespace: sessionNamespace) {
+                    withAnimation(DeskMotion.session) { self.running = nil }
+                }
+                .environment(\.colorScheme, .dark) // still dark while it fades out over a light page
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.985)),
+                    removal: .opacity
+                ))
+                .zIndex(1)
             }
         }
+        .animation(DeskMotion.session, value: running?.id)
         .background(WindowStyle(style: running != nil ? .dark : appearance.style))
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
         .task(id: scenePhase) {
@@ -94,9 +105,14 @@ struct RootView: View {
         .task { // testing only: HENGE_AUTOPILOT
             await Autopilot.run { mac in
                 // A session still on screen (its Mac stopped) is closed first: the same value again would start nothing.
-                guard running != nil else { running = mac; return }
-                running = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { running = mac }
+                guard running != nil else {
+                    withAnimation(DeskMotion.session) { running = mac }
+                    return
+                }
+                withAnimation(DeskMotion.session) { running = nil }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    withAnimation(DeskMotion.session) { running = mac }
+                }
             }
         }
     }

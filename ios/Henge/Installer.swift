@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import UIKit
 
 /// A macOS restore image Apple publishes for virtual Macs (VirtualMac2,1).
@@ -11,6 +12,29 @@ struct MacOSRelease: Identifiable, Hashable {
     /// Room the new Mac takes once installed and set up, with a margin for its first updates and caches
     /// (installed and set up on the Mac in phone mode: Sonoma 21 GB, Ventura 19 GB).
     var macBytes: Int64 = 24 << 30
+
+    /// Soft glyph for Install list rows.
+    var glyph: String {
+        switch id {
+        case "22G120": return "leaf.fill"           // Ventura
+        case "23G93": return "sun.max.fill"         // Sonoma
+        case "24G90": return "mountain.2.fill"      // Sequoia
+        case "25G83": return "drop.fill"            // Tahoe
+        case "26B123": return "sparkles"            // 27
+        default: return "laptopcomputer"
+        }
+    }
+
+    var glyphTint: Color {
+        switch id {
+        case "22G120": return Color(red: 0.25, green: 0.65, blue: 0.4)
+        case "23G93": return Color(red: 0.95, green: 0.55, blue: 0.2)
+        case "24G90": return Color(red: 0.3, green: 0.55, blue: 0.9)
+        case "25G83": return Color(red: 0.2, green: 0.55, blue: 0.85)
+        case "26B123": return Color(red: 0.55, green: 0.4, blue: 0.95)
+        default: return Desk.accent
+        }
+    }
 
     /// The builds offered, oldest first. Apple's catalog (mesu.apple.com) only lists the newest;
     /// these are the same images from Apple's CDN, and Apple still signs them for virtual Macs.

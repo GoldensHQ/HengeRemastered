@@ -14,3 +14,4 @@ ios/xtool-src/
 ios/xtool-glue/
 ios/xtool-build/linkopts.c
 ios/xtool-build/HengeEngine.xcframework/
+.tools/

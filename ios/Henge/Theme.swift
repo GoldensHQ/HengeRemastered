@@ -102,30 +102,91 @@ extension View {
 struct DeskButtonStyle: ButtonStyle {
     var enabled = true
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 19, weight: .bold))
-            .foregroundStyle(enabled ? Color.white : Desk.dim)
-            .frame(maxWidth: .infinity)
-            .frame(height: 58)
-            .background(enabled ? Desk.accent : Desk.raised, in: Capsule())
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        DeskButtonBody(configuration: configuration, enabled: enabled)
+    }
+
+    private struct DeskButtonBody: View {
+        let configuration: Configuration
+        let enabled: Bool
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            let on = enabled && isEnabled
+            configuration.label
+                .font(.system(size: 19, weight: .bold))
+                .foregroundStyle(on ? Color.white : Desk.dim)
+                .frame(maxWidth: .infinity)
+                .frame(height: 58)
+                .background(on ? Desk.accent : Desk.raised, in: Capsule())
+                .opacity(configuration.isPressed && on ? 0.85 : 1)
+                .scaleEffect(configuration.isPressed && on ? 0.985 : 1)
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        }
     }
 }
 
 /// Labelled the way the page's other headings are.
 struct DeskHeading: View {
     let title: String
-    init(_ title: String) { self.title = title }
+    var symbol: String? = nil
+    init(_ title: String, symbol: String? = nil) {
+        self.title = title
+        self.symbol = symbol
+    }
     var body: some View {
-        Text(title)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(Desk.dim)
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
-            .padding(.bottom, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 8) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Desk.accentLight)
+                    .symbolRenderingMode(.hierarchical)
+            }
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Desk.dim)
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 18)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Soft rounded badge used next to list rows (Home, Settings, Install) — like iOS Settings glyphs.
+struct DeskGlyph: View {
+    let systemName: String
+    var tint: Color = Desk.accentLight
+    var background: Color? = nil
+    var size: CGFloat = 30
+    var symbolSize: CGFloat = 14
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: symbolSize, weight: .semibold))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(
+                (background ?? tint).gradient,
+                in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+/// Settings / Form row title with a DeskGlyph leading.
+struct DeskGlyphLabel: View {
+    let title: String
+    let systemName: String
+    var tint: Color = Desk.accentLight
+
+    var body: some View {
+        Label {
+            Text(title)
+        } icon: {
+            DeskGlyph(systemName: systemName, tint: tint)
+        }
+        .labelStyle(.titleAndIcon)
     }
 }
 

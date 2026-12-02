@@ -11,10 +11,16 @@ struct BootDisplay: View {
     let role: DisplayTargetSelection.Role
     /// The id this view's layer connects to the router under.
     var surface = UUID()
+    /// Optional: Home → Session shared element.
+    var matchedNamespace: Namespace.ID? = nil
+    var matchedID: String? = nil
+    /// Fired once when the guest GPU paints its first frame (device role).
+    var onScreenAwake: (() -> Void)? = nil
 
     @State private var image: CGImage?
     @State private var gpuLive = false
     @State private var stopped = false
+    @State private var awake = false
     @AppStorage("henge.matchScreenColors") private var matchScreenColors = true
     @AppStorage("henge.display.brightness") private var screenBrightness = 1.0
 
@@ -41,6 +47,8 @@ struct BootDisplay: View {
                     .allowsHitTesting(false)
             }
         }
+        .modifier(MatchedScreenModifier(namespace: matchedNamespace, id: matchedID, isSource: false))
+        .screenAwakeChrome(awake: $awake)
         .task {
             var generation = henge_vm_generation()
             /* HV_BOOT_FAST: the boot framebuffer is only a progress bar, so the
@@ -55,17 +63,23 @@ struct BootDisplay: View {
                 if next != generation {
                     generation = next
                     gpuLive = false
+                    awake = false
                     image = nil
                 }
                 if state == 2 || state == 3 {
                     stopped = true
                     image = nil
                     gpuLive = false
+                    awake = false
                 } else {
                     stopped = false
                     if !gpuLive && henge_vm_gpu_frames() > 0 {
                         gpuLive = true
                         image = nil
+                        if role == .device && !awake {
+                            withAnimation(DeskMotion.awake) { awake = true }
+                            onScreenAwake?()
+                        }
                     }
                     if !gpuLive { image = Self.snapshot() ?? image }
                 }

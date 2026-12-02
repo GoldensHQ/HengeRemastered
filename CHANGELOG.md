@@ -253,7 +253,7 @@ Based on upstream `main` at b744a78.
 - **Hide the session controls**: a button left of Keyboard hides the bar over the Mac; a
   four-finger tap brings it back (a hint says so the first three times). iPadOS's own
   three-finger undo/copy/paste bar is turned off inside the session so it doesn't interfere.
-- Merges kept the Xcode 27 build: the built-in StikJIT helper and the Liquid Glass icon stay
+- Merges kept the Xcode 26 build: the built-in StikJIT helper and the Liquid Glass icon stay
   (the m4 fork's Xcode 16 changes, which remove them, are left out).
 - Display name back to *Henge*; version 0.2.0 (100) so sideloading stores treat it as an update.
 
@@ -277,7 +277,7 @@ Based on upstream `main` at b744a78.
 
 ## Building
 
-As described in the README: Xcode 27, `xcodegen`, `meson`, `ninja`, `pkg-config`,
+As described in the README: Xcode 26, `xcodegen`, `meson`, `ninja`, `pkg-config`,
 `cmake` and `rustup` with the `aarch64-apple-ios` target. The script
 `ios/scripts/fetch_deps.sh` builds all iOS dependencies from pinned upstream
 sources and the vendored Rust pairing crate; no Husk checkout is needed.
