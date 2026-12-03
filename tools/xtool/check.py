@@ -68,7 +68,7 @@ def resolve(value):
         "EXECUTABLE_NAME": "Henge",
         "PRODUCT_NAME": "Henge",
         "PRODUCT_MODULE_NAME": "Henge",
-        "PRODUCT_BUNDLE_IDENTIFIER": "com.henge.app",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.goldenshq.henge",
         "DEVELOPMENT_LANGUAGE": "en",
     }
     if isinstance(value, str):

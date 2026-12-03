@@ -70,7 +70,7 @@ def main():
     icon = f"{RAW}/docs/icon.png"
     app = {
         "name": "Henge",
-        "bundleIdentifier": "com.henge.app",
+        "bundleIdentifier": "com.goldenshq.henge",
         "developerName": "Leviidev",
         "subtitle": "macOS on your iPhone and iPad.",
         "localizedDescription": (

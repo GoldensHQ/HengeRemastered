@@ -60,9 +60,7 @@
 
 1. Grab **`Henge.ipa`** or **`Henge.tipa`** from the [beta release](https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.2)
 2. Sideload with **SideStore / AltStore**, or install `.tipa` with **TrollStore / TrollStore Lite**
-3. Optional SideStore/AltStore source:  
-   `https://raw.githubusercontent.com/GoldensHQ/HengeRemastered/main/repo.json`
-4. Turn on **JIT**, open **Install**, pick a macOS, keep the app open (and preferably plugged in)
+3. Turn on **JIT**, open **Install**, pick a macOS, keep the app open (and preferably plugged in)
 
 **Needs:** iOS / iPadOS **17+**, **A14 / M1** or newer.
 

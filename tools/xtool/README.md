@@ -190,7 +190,7 @@ xtool builds SwiftPM packages, not xcodegen projects — `ios/project.yml` stays
 the source of truth for Xcode/macOS; `ios/Package.swift` mirrors it:
 
 - One library product (`Henge`) = the app binary; `ios/xtool.yml` describes
-  the bundle (bundle ID `com.henge.app`, the literal `Info.plist`,
+  the bundle (bundle ID `com.goldenshq.henge`, the literal `Info.plist`,
   entitlements, resources). The product name IS the executable name and has to
   agree with `CFBundleExecutable`.
 - The two targets are the symlink farms `ios/xtool-src/` (Swift) and
@@ -214,7 +214,7 @@ the source of truth for Xcode/macOS; `ios/Package.swift` mirrors it:
   replacement — see "The `-ObjC` carrier" above.
 - `Info.plist` (`xtool-build/Info.plist`) is a **literal copy** of
   `ios/Henge/Info.plist` with the `$(EXECUTABLE_NAME)`-style build-setting
-  placeholders resolved (`Henge`, `com.henge.app`, ...) because xtool does not
+  placeholders resolved (`Henge`, `com.goldenshq.henge`, ...) because xtool does not
   run xcodebuild's preprocessor. Keep it in step when the original changes.
 - Resources: `henge-jit.js`, `legal/`, `build/henge-agent.gz` — copied to the
   bundle root, like the project.yml post-build scripts do. `tl-samples.dmg`

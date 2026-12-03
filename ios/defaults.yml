@@ -2,5 +2,5 @@
 # project.yml itself would override includes, so these keys live here).
 settings:
   base:
-    HENGE_BUNDLE_IDENTIFIER: com.henge.app
+    HENGE_BUNDLE_IDENTIFIER: com.goldenshq.henge
     HENGE_ENTITLEMENTS: Henge/Henge.entitlements

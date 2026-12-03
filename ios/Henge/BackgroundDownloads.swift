@@ -7,7 +7,7 @@ import Foundation
 final class BackgroundDownloads: NSObject, URLSessionDownloadDelegate {
     static let shared = BackgroundDownloads()
     static var identifier: String {
-        (Bundle.main.bundleIdentifier ?? "com.henge.app") + ".restore-download"
+        (Bundle.main.bundleIdentifier ?? "com.goldenshq.henge") + ".restore-download"
     }
 
     private let delegateQueue: OperationQueue = {

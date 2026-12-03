@@ -1,6 +1,6 @@
 version: 1
 product: Henge
-bundleID: com.henge.app
+bundleID: com.goldenshq.henge
 deploymentTarget: 17.0
 infoPath: xtool-build/Info.plist
 entitlementsPath: Henge/Henge.entitlements

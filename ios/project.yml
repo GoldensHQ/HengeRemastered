@@ -1,6 +1,6 @@
 name: Henge
 options:
-  bundleIdPrefix: com.henge
+  bundleIdPrefix: com.goldenshq
   deploymentTarget:
     iOS: "17.0"
   developmentLanguage: en

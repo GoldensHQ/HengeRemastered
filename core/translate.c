@@ -1156,7 +1156,7 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
        cold part of every access, and the cold part is most of the code. The
        C side (hv_tlb_refill) serves the same window without the check, so
        the check only saves a helper call: HV_FASTMEM_JIT=0 leaves it out. */
-    int fm_cold = !role && can_refill && hv_fastmem_emit() &&
+    int fm_cold = !role && can_refill && hv_fastmem_emit() && !superblocks() &&
                   op.kind == HV_MEM_SINGLE && !op.vec && !op.align && !op.unpriv &&
                   op.bytes <= 8 && el_idx != 2;
     put_ool(e, (Ool){.kind = OOL_SLOW, .pc = pc, .insn = insn, .nrestore = 3, .restore = {A, T, U},
