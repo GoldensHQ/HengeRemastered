@@ -50,6 +50,9 @@ struct SessionView: View {
     @State private var zoomFollowing: Task<Void, Never>?
     @State private var helperRunning = false
     @State private var shown = CGSize(width: 0.5, height: 0.5) // how much of the Mac's screen the zoomed view shows
+    /// Home → Session shared-element match. Dropped after the open spring so the live screen
+    /// is not kept glued to the (often scrolled) Home preview — that pinned it mid/low on portrait.
+    @State private var shareScreenMatch = true
     @Environment(\.scenePhase) private var scenePhase
 
 
@@ -66,8 +69,8 @@ struct SessionView: View {
                 BootDisplay(
                     display: display,
                     role: .device,
-                    matchedNamespace: sessionNamespace,
-                    matchedID: DeskMotion.screenNamespace + "." + mac.id.uuidString
+                    matchedNamespace: shareScreenMatch ? sessionNamespace : nil,
+                    matchedID: shareScreenMatch ? DeskMotion.screenNamespace + "." + mac.id.uuidString : nil
                 )
                     .opacity(display.isExternal ? 0 : 1)
                     .overlay {
@@ -205,6 +208,10 @@ struct SessionView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             HardwareMouse.shared.start()
             VolumeClicks.shared.start()
+            // Let the open spring finish, then pin the screen to Layout (top in portrait).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+                withAnimation(DeskMotion.session) { shareScreenMatch = false }
+            }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false

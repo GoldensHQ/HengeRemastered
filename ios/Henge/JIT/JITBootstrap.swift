@@ -219,17 +219,24 @@ enum JITBootstrap {
     /// a debugger that does not answer freezes the process on the next brk (signal handlers never run).
     nonisolated(unsafe) static var trapServicerRequested = false
     nonisolated(unsafe) static private var lingeringTries = 0
+    /// Wall-clock deadline for further detach retries. A late detach brk with StikDebug already suspended
+    /// freezes Henge the same way an unanswered allocate brk does — only retry while the servicer is likely awake.
+    nonisolated(unsafe) static private var detachRetryUntil: Date?
 
     /// A debugger still on after the one that gave the region was let go: another helper that attached once the first
-    /// detached. With one attached every trap stops Henge until it answers (a phone run went 1.5-2x slower). Told to let
-    /// go too, if it is the built-in helper's (StikJIT's script answers the detach brk; a debugger that does not, Xcode's
-    /// say, would stop at it). Cheap: one sysctl. Called before a Mac starts and every 10 s while one runs; three tries.
+    /// detached. With one attached every trap stops Henge until it answers (a phone run went 1.5-2x slower).
+    /// Only retries for a short window after the first detach: a late detach brk against a suspended debugger freezes
+    /// the app. Called before a Mac starts and periodically while one runs.
     static func releaseLingeringDebugger() {
-        guard detached, !keepDebuggerAttached, helperMayBeAttached, lingeringTries < 3, isTraced else { return }
+        guard !keepDebuggerAttached, isTraced else { return }
+        guard let until = detachRetryUntil, Date() < until else { return }
+        guard lingeringTries < 8 else { return }
         lingeringTries += 1
-        HengeLog.log("jit", "a debugger is still attached after the JIT region was held (a second helper?); detaching it")
+        HengeLog.log("jit", "debugger still traced after JIT was held (try \(lingeringTries)); detaching again")
         henge_ios_jit_detach()
+        detached = true
         HengeLog.log("jit", isTraced ? "still traced after the detach request" : "debugger detached")
+        if !isTraced { detachRetryUntil = nil }
     }
 
     /// Whether a debugger traces this process right now (P_TRACED; CS_DEBUGGED stays set after a detach).
@@ -244,12 +251,55 @@ enum JITBootstrap {
     /// Release the debugger once the JIT region is held. It is no longer
     /// needed for anything, and leaving it attached is what froze the app.
     private static func detachIfDone() {
-        guard prewarmed, !detached, !keepDebuggerAttached else { return }
+        guard prewarmed, !keepDebuggerAttached else { return }
+        if detached && !isTraced { return }
         HengeLog.log("jit", "JIT region held; detaching StikDebug so a suspended "
                          + "debugger cannot stall the process later (traced: \(isTraced ? "yes" : "no"))")
-        henge_ios_jit_detach()
-        detached = true
-        HengeLog.log("jit", "after the detach request, traced: \(isTraced ? "yes" : "no")")
+        // Retry a few times immediately while the trap servicer is still likely awake.
+        // One unanswered detach later (StikDebug suspended) freezes the whole process.
+        for attempt in 1...6 {
+            if !isTraced {
+                detached = true
+                detachRetryUntil = nil
+                HengeLog.log("jit", "debugger not traced after \(attempt - 1) detach request(s)")
+                return
+            }
+            henge_ios_jit_detach()
+            detached = true
+            if !isTraced {
+                detachRetryUntil = nil
+                HengeLog.log("jit", "debugger detached on try \(attempt)")
+                return
+            }
+            usleep(50_000)
+        }
+        // Keep a short retry window for releaseLingeringDebugger (session start / first seconds).
+        detachRetryUntil = Date().addingTimeInterval(20)
+        lingeringTries = 0
+        HengeLog.log("jit", "still traced after immediate detach retries; will retry briefly "
+                         + "(a suspended debugger answering none would freeze Henge)")
+        scheduleDetachRetries()
+    }
+
+    /// Background retries for ~2 s after prewarm, while StikDebug/helper may still answer.
+    private static func scheduleDetachRetries() {
+        Task.detached(priority: .userInitiated) {
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                let done = await MainActor.run { () -> Bool in
+                    guard !keepDebuggerAttached else { return true }
+                    guard isTraced else {
+                        detachRetryUntil = nil
+                        HengeLog.log("jit", "debugger no longer traced")
+                        return true
+                    }
+                    guard let until = detachRetryUntil, Date() < until else { return true }
+                    releaseLingeringDebugger()
+                    return !isTraced
+                }
+                if done { return }
+            }
+        }
     }
 
     /// Whether this device enforces TXM, so that only a trap servicer can grant
