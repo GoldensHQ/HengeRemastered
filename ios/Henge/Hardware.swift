@@ -58,10 +58,10 @@ enum Device {
         let model = HengeLog.deviceModel
         guard model.hasPrefix("iPhone") || model.hasPrefix("iPad"),
               let major = Int(model.drop { !$0.isNumber }.prefix { $0.isNumber }) else { return false }
-        return major < 13
+        return major < 12
     }()
 
-    static var chipTooOldText: String { L10n.t("macOS won't run on this \(name). Henge needs an A14 or M1 chip or newer.") }
+    static var chipTooOldText: String { L10n.t("macOS won't run on this \(name). Henge needs an A13 or M1 chip or newer.") }
 
     /// What this device is called and the chip it has, for a Mac that reports its host
     /// (MacSettingsView → About This Mac). The table and the icon-snapping live in
