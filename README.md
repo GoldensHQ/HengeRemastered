@@ -12,13 +12,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.1"><img src="https://img.shields.io/badge/beta-0.3.0--beta.1-ff4d6d?style=for-the-badge&labelColor=111111" alt="Beta 0.3.0-beta.1"></a>
+  <a href="https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.2"><img src="https://img.shields.io/badge/beta-0.3.0--beta.2-ff4d6d?style=for-the-badge&labelColor=111111" alt="Beta 0.3.0-beta.2"></a>
   <a href="https://github.com/GoldensHQ/HengeRemastered/releases"><img src="https://img.shields.io/github/downloads/GoldensHQ/HengeRemastered/total?style=for-the-badge&color=2E6BFF&labelColor=111111" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0--or--later-2E6BFF?style=for-the-badge&labelColor=111111" alt="GPL-2.0-or-later"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.1"><b>Get the beta</b></a>
+  <a href="https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.2"><b>Get the beta</b></a>
   ·
   <a href="#install">Install</a>
   ·
@@ -52,7 +52,7 @@
 
 ## Install
 
-1. Grab **`Henge.ipa`** or **`Henge.tipa`** from the [beta release](https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.1)
+1. Grab **`Henge.ipa`** or **`Henge.tipa`** from the [beta release](https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.2)
 2. Sideload with **SideStore / AltStore**, or install `.tipa` with **TrollStore / TrollStore Lite**
 3. Optional SideStore/AltStore source:  
    `https://raw.githubusercontent.com/GoldensHQ/HengeRemastered/main/repo.json`
