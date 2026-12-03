@@ -11840,25 +11840,25 @@
         }
       }
     },
-    "The newest. Installs and runs on iPhone, but it's the slowest here." : {
+    "The newest. Installs and runs on iPhone, including Safari — still the slowest of these." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The newest. Installs and runs on iPhone, but it's the slowest here."
+            "value" : "The newest. Installs and runs on iPhone, including Safari — still the slowest of these."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Самая новая. Устанавливается и работает на iPhone, но здесь самая медленная."
+            "value" : "Самая новая. Устанавливается и работает на iPhone, включая Safari — всё ещё самая медленная из этих."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最新版本。可在 iPhone 上安装并运行，但是这里最慢的。"
+            "value" : "最新版本。可在 iPhone 上安装并运行，含 Safari — 在这些里仍然最慢。"
           }
         }
       }
