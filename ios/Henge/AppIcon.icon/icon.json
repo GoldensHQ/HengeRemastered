@@ -17,24 +17,6 @@
         "kind" : "neutral",
         "opacity" : 0.55000000000000004
       }
-    },
-    {
-      "translucency" : {
-        "enabled" : true,
-        "value" : 0.29999999999999999
-      },
-      "specular" : true,
-      "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.55000000000000004
-      },
-      "layers" : [
-        {
-          "name" : "l1",
-          "glass" : true,
-          "image-name" : "l1.png"
-        }
-      ]
     }
   ],
   "supported-platforms" : {
