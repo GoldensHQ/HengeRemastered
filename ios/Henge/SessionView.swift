@@ -285,15 +285,20 @@ struct SessionView: View {
                 toolsY = 0
                 pad = .zero
             } else {
-                let width = full.width - 16
-                let height = width / aspect
-                screen = CGRect(x: 8, y: insets.top + 6, width: width, height: height)
-                touch = screen
-                fillsPhone = false
-                toolsY = screen.maxY + 10
-                let top = typing ? screen.maxY + 8 : toolsY + 54 + 10
-                let bottom = full.height - insets.bottom - (typing ? 8 : 0)
-                pad = CGRect(x: 8, y: top, width: width, height: max(bottom - top, 60))
+                // Portrait: keep the VM screen centred and scaled to fit, like the
+                // landscape layout, instead of pinning it to the top.
+                let bar: CGFloat = 62
+                let side: CGFloat = Device.isPad ? 2 * max(insets.leading, insets.trailing) : 0
+                let room = typing ? full.height - insets.bottom - insets.top - bar - 8 : full.height
+                let height = max(min(room, (full.width - side) / aspect), 200)
+                let width = height * aspect
+                let y = typing ? insets.top + bar : (full.height - height) / 2
+                screen = CGRect(x: (full.width - width) / 2, y: y, width: width, height: height)
+                touch = CGRect(origin: .zero, size: full)
+                fillsPhone = true
+                toolsY = 0
+                pad = .zero
+                if y - insets.top >= 54 { barY = insets.top + (y - insets.top) / 2 }
             }
         }
     }
