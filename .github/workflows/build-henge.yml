@@ -13,8 +13,12 @@
 
 name: Build Henge Remastered IPA
 
-# Manual only (Actions tab > Build Henge Remastered IPA > Run workflow): pushes to main don't build an IPA.
+# Builds an IPA on every push/PR to main, plus on-demand from the Actions tab.
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch: {}
 
 jobs:
