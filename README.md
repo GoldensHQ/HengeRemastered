@@ -28,6 +28,12 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.2">
+    <img src="docs/previews/0.3.0-beta.2.svg" width="720" alt="Henge Remastered 0.3.0-beta.2">
+  </a>
+</p>
+
+<p align="center">
   <img src="Screenshots/ipad.jpg" width="720" alt="Discord running on an iPad through Henge Remastered">
 </p>
 
