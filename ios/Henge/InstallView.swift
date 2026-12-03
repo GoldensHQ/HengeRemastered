@@ -216,7 +216,19 @@ struct InstallView: View {
 
     private func versionRow(_ r: MacOSRelease) -> some View {
         HStack(spacing: 12) {
-            DeskGlyph(systemName: r.glyph, tint: r.glyphTint)
+            Group {
+                if let url = Bundle.main.url(forResource: r.iconName, withExtension: "png"),
+                   let data = try? Data(contentsOf: url),
+                   let uiImage = UIImage(data: data) {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    Text("?").font(.system(size: 20, weight: .bold)).foregroundStyle(.red)
+                }
+            }
+            .frame(width: 40, height: 40)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.9)))
             VStack(alignment: .leading, spacing: 2) {
                 Text(r.name).font(.system(size: 16, weight: .medium)).foregroundStyle(Desk.text)
                 if let size = Installer.imageSize(r) {

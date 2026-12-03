@@ -13,6 +13,18 @@ struct MacOSRelease: Identifiable, Hashable {
     /// (installed and set up on the Mac in phone mode: Sonoma 21 GB, Ventura 19 GB).
     var macBytes: Int64 = 24 << 30
 
+    /// Real macOS installer icon bundled in Resources (from Apple's installer).
+    var iconName: String {
+        switch id {
+        case "22G120": return "macos-ventura"
+        case "23G93": return "macos-sonoma"
+        case "24G90": return "macos-sequoia"
+        case "25G83": return "macos-tahoe"
+        case "26B123": return "macos-27-golden-gate"
+        default: return "macos-sequoia"
+        }
+    }
+
     /// Soft glyph for Install list rows.
     var glyph: String {
         switch id {
