@@ -87,17 +87,26 @@ struct RootView: View {
             guard scenePhase == .active else { return }
             machines.collectImports()
             jit.enableAtLaunchIfAsked()
-            // StikDebug can launch Henge before it attaches. A task also runs
-            // on the first appearance, when there may be no phase change.
+            // StikDebug / the built-in helper can attach after we return to the
+            // foreground. Only claim the JIT region once Henge itself asked a
+            // trap servicer to attach (attachGeneration), or when this iOS can
+            // grant JIT without a brk (pre–iOS 26). Calling prewarm() just
+            // because CS_DEBUGGED is set freezes the app on TXM when something
+            // marked the process debugged but is not answering traps — common
+            // right after an update / SideStore reopen / half-finished attach.
             for _ in 0..<100 {
                 guard !Task.isCancelled else { return }
                 if JITBootstrap.prewarmed || JITBootstrap.isLive {
                     jit.objectWillChange.send()
                     return
                 }
-                if JITBootstrap.debuggedFlag || JITBootstrap.canGrantOwnJIT {
+                if JITBootstrap.canGrantOwnJIT {
                     JITBootstrap.prewarm()
-                    // Readiness lives outside the observable coordinator.
+                    jit.objectWillChange.send()
+                    return
+                }
+                if jit.attachGeneration > 0 {
+                    JITBootstrap.prewarm()
                     jit.objectWillChange.send()
                     return
                 }
@@ -105,7 +114,7 @@ struct RootView: View {
                 catch { return } // going into the background cancels this wait
             }
         }
-        .onChange(of: jit.attachGeneration) { _ in JITBootstrap.prewarm() } // the built-in helper attached
+        .onChange(of: jit.attachGeneration) { _ in JITBootstrap.prewarm() } // helper / StikDebug attached via Henge
         .task { // testing only: HENGE_AUTOPILOT
             await Autopilot.run { mac in
                 // A session still on screen (its Mac stopped) is closed first: the same value again would start nothing.

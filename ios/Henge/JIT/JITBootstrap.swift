@@ -135,6 +135,15 @@ enum JITBootstrap {
             releaseUnusedCompressedHeap()
             return false
         }
+        // A brk with a debugger attached that is not answering stops the whole process: the SIGTRAP
+        // guard never runs. Only trap after Henge asked StikDebug / the built-in helper this launch.
+        if isDebuggerAttached && !trapServicerRequested && !helperMayBeAttached {
+            HengeLog.log("jit", "CS_DEBUGGED is set but Henge did not ask a trap servicer this launch; "
+                             + "not issuing a brk (that freezes the app when nothing answers)")
+            lastFailure = "JIT looks half on (debugged, but no trap servicer Henge started). "
+                        + "Open Henge from the Home Screen and tap Turn On JIT."
+            return false
+        }
         HengeLog.log("jit", "claiming \(jitBytes / (1024 * 1024)) MiB of JIT memory now, "
                          + "before the guest download -- StikDebug does not stay attached")
         prepareCompressedHeap()
@@ -206,6 +215,9 @@ enum JITBootstrap {
 
     /// Henge's built-in helper (StikJIT's script, which answers the detach brk) was started this launch.
     nonisolated(unsafe) static var helperMayBeAttached = false
+    /// Henge opened StikDebug (or the built-in helper) this launch to service traps. CS_DEBUGGED alone is not enough:
+    /// a debugger that does not answer freezes the process on the next brk (signal handlers never run).
+    nonisolated(unsafe) static var trapServicerRequested = false
     nonisolated(unsafe) static private var lingeringTries = 0
 
     /// A debugger still on after the one that gave the region was let go: another helper that attached once the first
@@ -395,6 +407,7 @@ enum JITBootstrap {
     @MainActor
     static func requestAttach() -> Bool {
         HengeLog.log("jit", "requestAttach() -- handing off to StikDebug")
+        trapServicerRequested = true
 
         guard let bundleID = Bundle.main.bundleIdentifier else {
             HengeLog.log("jit", "FAIL: no bundle identifier")
