@@ -17,6 +17,24 @@
         "kind" : "neutral",
         "opacity" : 0.55000000000000004
       }
+    },
+    {
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.29999999999999999
+      },
+      "specular" : true,
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.55000000000000004
+      },
+      "layers" : [
+        {
+          "name" : "l1",
+          "glass" : true,
+          "image-name" : "l1.png"
+        }
+      ]
     }
   ],
   "supported-platforms" : {
@@ -34,8 +52,8 @@
       }
     },
     "linear-gradient" : [
-      "display-p3:0.05098,0.03922,0.16078,1.00000",
-      "display-p3:0.25098,0.09020,0.56078,1.00000"
+      "display-p3:0.03922,0.05882,0.17647,1.00000",
+      "display-p3:0.29804,0.10196,0.62745,1.00000"
     ]
   }
 }
