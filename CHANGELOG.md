@@ -140,16 +140,25 @@ Every change keeps its original author in the git history.
   code.
 - The first device A/B of it (the log of 2026-11-29, the switch on, against the
   same run with it off) measured nothing: the same 12.7 host words a guest
-  instruction, the same cold-part shares sample by sample. The knob is set (the
-  app prints it at boot and again before the Mac starts, the same way
-  `HV_FASTMEM_JIT` works), so either it is not reaching the translator or too
-  few of the accesses keep a shared site -- the writeback forms, whose base
-  register the C emulation writes, have to stay inline. The stats now print a
-  memory slow path's pieces and their size (eight shared, about fourteen
-  inline), which says which it is. The app has the switch (Settings >
-  Performance > "One shared memory slow path (experimental)", off by default,
-  so it can be A/B'd with no file and no rebuild) and the engine's own default
-  stays the inline path. See `docs/crate-port.md`.
+  instruction, the same cold-part shares sample by sample. The knob is set, but
+  the shared stub asks for the exact recheck, and the device's "Smaller JIT
+  blocks" switch turns that off: the recheck is the piece the sharing pays for,
+  so with it off there is nothing to share. The stats' pieces line says so: a
+  memory slow path is 7.5 words a site on the device, where the inline site
+  with the recheck would be about fourteen and the shared one eight.
+- The way to use it is the recheck on *and* the shared stub on. The bench's
+  three-way numbers: 809 host words with the recheck off, 877 with it on and
+  inline, **813** with it on and shared -- so the exact recheck costs 68 words
+  inline and 4 shared. The shared stub makes the recheck nearly free: the same
+  code size as with the recheck off, and the accesses in a granule's last 15
+  bytes run inline (about 21K of them a second on the device, against the
+  helper otherwise). It also shares the sites with no refill flags now (the
+  writeback forms, `stp`/`ldp ... [sp, #-N]!`, whose base register the block
+  updates itself), so all the sites with a recheck are covered.
+- The app has the switch (Settings > Performance > "One shared memory slow
+  path (experimental)", off by default, so it can be A/B'd with no file and no
+  rebuild) and the engine's own default stays the inline path. See
+  `docs/crate-port.md`.
 
 ### What the device log of 2026-11-29 says about the code
 

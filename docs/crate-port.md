@@ -285,20 +285,30 @@ cold-part shares sample by sample (exits 13%, memory 40%, branch lookups
 47-48% at 10 s, and the same numbers at every later sample). The cold words a
 translated instruction are 5.84 against 5.78, where the Mac's benchmark has
 the memory category a third smaller. So the knob is set and the stub is in the
-build, and the sites are not shared -- or they are shared for too few of the
-accesses to show (the ones that keep the inline path are the writeback forms,
-`stp`/`ldp ... [sp, #-N]!`, which the stub's recheck cannot retry: their base
-register is written by the C emulation). The stats say which it is now:
+build, and the sites are not shared.
 
-```
-  out-of-line words: ...
-  memory slow paths: N pieces, M.M words each (the shared stub's site is 8), the shared stub (HV_INLINE_SLOW=0)
-```
+The reason is the recheck, not the knob. The shared stub asks for
+`HV_K_RECHECK`, and the device's "Smaller JIT blocks" switch (the
+`smallerBlocksKey` one) turns that off: the recheck is the piece the sharing
+pays for, so with it off there is nothing to share. The stats' pieces line
+says so: a memory slow path is 7.5 words a site on the device, where the
+inline site with the exact recheck would be about fourteen and the shared one
+eight. Without the recheck the inline site is already six to eight words, so
+sharing it can buy nothing.
 
-A piece is fourteen words inline and eight shared, so "words each" is the
-answer: 8 means the stub took the sites, and the shares would have moved; 14
-means the knob is not reaching the translator. That line arrived after that
-run, so the next one says it.
+Which makes the right comparison three-way, and the bench shows it exactly
+(`tests/test_bench`, translated host words):
+
+| | recheck off | recheck on, inline | recheck on, shared |
+|---|---|---|---|
+| the whole block | 809 | 877 | **813** |
+
+So the exact recheck costs 68 words of code inline and 4 with the shared
+stub: **the shared stub makes the recheck nearly free**, rather than making
+the block smaller than the recheck-off block. The way to use it is the
+recheck on *and* the shared stub on: the same code size as with the recheck
+off, and the accesses in a granule's last 15 bytes run inline (about 21K of
+them a second on the device, against the helper otherwise).
 
 ## The shared region and the branch cache's salt
 
