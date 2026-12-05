@@ -36,7 +36,7 @@ struct HengeApp: App {
 }
 
 struct RootView: View {
-    enum Tab: Hashable { case macs, install, settings }
+    enum Tab: Hashable { case macs, install, storage, settings }
 
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var jit = JITCoordinator.shared
@@ -54,9 +54,12 @@ struct RootView: View {
                          sessionActive: running != nil)
                     .tabItem { Label("Macs", systemImage: "macwindow.on.rectangle") }
                     .tag(Tab.macs)
-                InstallView()
+                InstallView(openStorage: { tab = .storage })
                     .tabItem { Label("Install", systemImage: "arrow.down.circle.fill") }
                     .tag(Tab.install)
+                StorageView(sessionActive: running != nil)
+                    .tabItem { Label("Storage", systemImage: "internaldrive.fill") }
+                    .tag(Tab.storage)
                 SettingsView()
                     .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                     .tag(Tab.settings)

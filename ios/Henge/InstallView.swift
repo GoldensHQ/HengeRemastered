@@ -3,8 +3,10 @@ import UniformTypeIdentifiers
 
 /// Download macOS (or use a copy already on this device) and install it on a new Mac.
 struct InstallView: View {
+    let openStorage: () -> Void
     @ObservedObject private var installer = Installer.shared
     @ObservedObject private var jit = JITCoordinator.shared
+    @State private var availableSpace = Installer.availableSpace
     @State private var jitReady = JITBootstrap.ready
     @StateObject private var display = DisplayRouter()
     @State private var release = MacOSRelease.all.first(where: { Installer.downloadReady($0) }) ?? MacOSRelease.recommended
@@ -45,6 +47,7 @@ struct InstallView: View {
             .task {
                 while !Task.isCancelled { // the region may be claimed after a hand-off to StikDebug
                     jitReady = JITBootstrap.ready
+                    availableSpace = Installer.availableSpace
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
             }
@@ -127,6 +130,7 @@ struct InstallView: View {
             Button("Delete Download", role: .destructive) {
                 if let r = confirmDeleteDownload { Installer.deleteImage(r) }
                 refresh += 1
+                availableSpace = Installer.availableSpace
             }
         }
 
@@ -178,6 +182,8 @@ struct InstallView: View {
         }
         .deskCard()
 
+        preflight
+
         Button(customIPSW == nil ? installTitle : L10n.t("Install from IPSW")) {
             if let ipsw = customIPSW {
                 installer.startCustom(ipsw: ipsw, name: name.isEmpty ? "Mac" : name, ramMB: ramGB * 1024, cpus: cpus)
@@ -185,21 +191,87 @@ struct InstallView: View {
                 installer.start(release, name: name.isEmpty ? "Mac" : name, ramMB: ramGB * 1024, cpus: cpus, keepImage: !deleteAfter)
             }
         }
-        .buttonStyle(DeskButtonStyle(enabled: jitReady && !Device.chipTooOld))
-        .disabled(!jitReady || Device.chipTooOld)
-        .padding(.top, 20)
-        Text(Device.chipTooOld ? Device.chipTooOldText : jitReady ? L10n.t("Keep Henge open and the \(Device.name) plugged in. Needs about \(ByteText.string(UInt64(customIPSW == nil ? Installer.spaceNeeded(release) : Installer.newMacBytes))) free.")
-                                : JITBootstrap.lastFailure ?? L10n.t("Turn on JIT first. \(jit.automaticDescription)"))
+        .buttonStyle(DeskButtonStyle(enabled: canInstall))
+        .disabled(!canInstall)
+        .padding(.top, 16)
+
+        Text("Keep Henge open and the device plugged in during installation.")
             .font(.system(size: 13))
             .foregroundStyle(Desk.dim)
             .multilineTextAlignment(.center)
             .padding(.top, 10)
-        if !jitReady && !Device.chipTooOld {
-            // Before any Mac exists, this is the only place to ask for JIT (#23).
-            Button("Turn On JIT") { jit.enable() }
-                .buttonStyle(DeskButtonStyle())
-                .padding(.top, 12)
+    }
+
+    private var requiredSpace: Int64 {
+        customIPSW == nil ? Installer.spaceNeeded(release) : Installer.newMacBytes
+    }
+
+    private var canInstall: Bool {
+        jitReady && !Device.chipTooOld && (availableSpace.map { $0 >= requiredSpace } ?? true)
+    }
+
+    private func storageText(_ bytes: Int64) -> String {
+        ByteText.string(UInt64(max(bytes, 0)))
+    }
+
+    @ViewBuilder private var preflight: some View {
+        DeskHeading("Before You Install", symbol: "checklist")
+        VStack(alignment: .leading, spacing: 10) {
+            if Device.chipTooOld {
+                Text(Device.chipTooOldText).foregroundStyle(Desk.bad)
+            }
+            Label {
+                if let free = availableSpace {
+                    Text("About \(storageText(requiredSpace)) needed · \(storageText(free)) free")
+                        .foregroundStyle(free < requiredSpace ? Desk.bad : Desk.text)
+                } else {
+                    Text("About \(storageText(requiredSpace)) needed")
+                }
+            } icon: {
+                Image(systemName: "internaldrive")
+            }
+
+            if customIPSW == nil, Installer.haveImage(release) {
+                Text("The restore image is already downloaded.")
+                    .foregroundStyle(Desk.dim)
+            }
+            if let free = availableSpace, free < requiredSpace {
+                Text("Free up about \(storageText(requiredSpace - free)) to continue.")
+                    .foregroundStyle(Desk.bad)
+                Button("Manage Storage", systemImage: "internaldrive", action: openStorage)
+                if !Device.chipTooOld {
+                    ForEach(MacOSRelease.all.filter { $0 != release && Installer.spaceNeeded($0) < requiredSpace }
+                        .sorted { Installer.spaceNeeded($0) < Installer.spaceNeeded($1) }.prefix(2)) { alternative in
+                        let needed = Installer.spaceNeeded(alternative)
+                        Button {
+                            customIPSW = nil
+                            customError = nil
+                            release = alternative
+                        } label: {
+                            Label("\(alternative.name) · about \(storageText(needed)) needed", systemImage: "arrow.right.circle")
+                        }
+                    }
+                }
+            }
+
+            Divider()
+            Label {
+                if jitReady { Text("JIT ready") } else { Text("JIT required") }
+            } icon: {
+                Image(systemName: jitReady ? "checkmark.circle.fill" : "bolt.fill")
+                    .foregroundStyle(jitReady ? Desk.good : Desk.warn)
+            }
+            if !jitReady && !Device.chipTooOld {
+                Text(JITBootstrap.lastFailure ?? jit.automaticDescription)
+                    .foregroundStyle(Desk.dim)
+                Button("Turn On JIT") { jit.enable() }
+                    .fontWeight(.semibold)
+            }
         }
+        .font(.subheadline)
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .deskCard()
     }
 
     private var installTitle: String {

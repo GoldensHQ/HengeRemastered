@@ -241,10 +241,14 @@ final class Installer: NSObject, ObservableObject {
         }
     }
 
+    static var availableSpace: Int64? {
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        return (try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage
+    }
+
     private func checkSpace(_ needed: Int64) throws {
-        let free = (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
-            .volumeAvailableCapacityForImportantUsage ?? 0
-        if free > 0 && free < needed {
+        if let free = Self.availableSpace, free < needed {
             throw message(L10n.t("This install needs about \(ByteText.string(UInt64(needed))) free; this \(Device.name) has \(ByteText.string(UInt64(free)))."))
         }
     }
