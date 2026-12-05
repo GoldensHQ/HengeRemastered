@@ -300,6 +300,7 @@ final class Machines: ObservableObject {
 
     func delete(_ id: UUID) {
         try? FileManager.default.removeItem(at: Self.directory(for: id))
+        try? FileManager.default.removeItem(at: MacSnapshot.folder(for: id))
         all.removeAll { $0.id == id }
         save()
     }

@@ -9,7 +9,12 @@ struct MacSettingsView: View {
     @State private var movingExport = false
     @AppStorage("henge.cpus") private var cpus = 4
 
-    init(mac: VirtualMac) { _mac = State(initialValue: mac) }
+    let sessionActive: Bool
+
+    init(mac: VirtualMac, sessionActive: Bool) {
+        _mac = State(initialValue: mac)
+        self.sessionActive = sessionActive
+    }
 
     var body: some View {
         ScrollView {
@@ -181,6 +186,14 @@ struct MacSettingsView: View {
                 }
                 .padding(17)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            divider
+            NavigationLink {
+                MacSnapshotsView(mac: mac, sessionActive: sessionActive)
+            } label: {
+                DeskGlyphLabel(title: "Snapshots", systemName: "clock.arrow.circlepath")
+                    .padding(17)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             divider
             row("Delete this Mac", symbol: "trash.fill", tint: Desk.bad) { confirmDelete = true }

@@ -56,7 +56,7 @@ struct HomeView: View {
             }
             .background(Desk.page)
             .navigationTitle("Henge")
-            .navigationDestination(for: VirtualMac.self) { MacSettingsView(mac: $0) }
+            .navigationDestination(for: VirtualMac.self) { MacSettingsView(mac: $0, sessionActive: sessionActive) }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
