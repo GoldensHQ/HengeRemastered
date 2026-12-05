@@ -12,13 +12,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.2"><img src="https://img.shields.io/badge/beta-0.3.0--beta.2-ff4d6d?style=for-the-badge&labelColor=111111" alt="Beta 0.3.0-beta.2"></a>
+  <a href="https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.3"><img src="https://img.shields.io/badge/beta-0.3.0--beta.3-ff4d6d?style=for-the-badge&labelColor=111111" alt="Beta 0.3.0-beta.3"></a>
   <a href="https://github.com/GoldensHQ/HengeRemastered/releases"><img src="https://img.shields.io/github/downloads/GoldensHQ/HengeRemastered/total?style=for-the-badge&color=2E6BFF&labelColor=111111" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0--or--later-2E6BFF?style=for-the-badge&labelColor=111111" alt="GPL-2.0-or-later"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.2"><b>Get the beta</b></a>
+  <a href="https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.3"><b>Get the beta</b></a>
   ·
   <a href="#install">Install</a>
   ·
@@ -28,8 +28,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.2">
-    <img src="docs/previews/0.3.0-beta.2.svg" width="720" alt="Henge Remastered 0.3.0-beta.2">
+  <a href="https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.3">
+    <img src="docs/previews/0.3.0-beta.3.svg" width="720" alt="Henge Remastered 0.3.0-beta.3">
   </a>
 </p>
 
@@ -58,7 +58,7 @@
 
 ## Install
 
-1. Grab **`Henge.ipa`** or **`Henge.tipa`** from the [beta release](https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.2)
+1. Grab **`Henge.ipa`** or **`Henge.tipa`** from the [beta release](https://github.com/GoldensHQ/HengeRemastered/releases/tag/0.3.0-beta.3)
 2. Sideload with **SideStore / AltStore**, or install `.tipa` with **TrollStore / TrollStore Lite**
 3. Turn on **JIT**, open **Install**, pick a macOS, keep the app open (and preferably plugged in)
 

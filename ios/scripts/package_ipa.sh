@@ -9,8 +9,9 @@ set -e
 IOS="$(cd "$(dirname "$0")/.." && pwd)"
 TROLLSTORE=false
 [ "$1" = "--trollstore" ] && TROLLSTORE=true
-OUT="${HENGE_IPA_OUT:-$HOME/Desktop/Henge.ipa}" # HENGE_IPA_OUT: somewhere else (a trial build that must not replace the one on the Desktop)
-[ "$TROLLSTORE" = true ] && OUT="$HOME/Desktop/Henge.tipa"
+EXT=ipa
+[ "$TROLLSTORE" = true ] && EXT=tipa
+OUT="${HENGE_IPA_OUT:-$HOME/Desktop/Henge.$EXT}"
 "$IOS/scripts/fetch_deps.sh" # no-op when ios/deps is complete; builds from upstream otherwise
 # fetch_deps.sh replaces the Linux placeholder on a Mac; if it is still here,
 # this is not a Mac and the bundle would carry a fake framework.
