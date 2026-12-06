@@ -317,12 +317,21 @@ exact recheck could hand them back to the block as the inline recheck did --
 that would have covered most of macOS's accesses and taken another ~20 words
 a block). `tests/test_mem` passes every mode with it. On the iPad the macOS
 guest dies before initproc starts: `undefined: pc ... insn e7ffdeff`, a pool
-word reached as code. Nothing local reproduces it -- test_mem, test_bench and
-test-engine all pass, in all four modes, in every knob combination -- so the
-condition is back to `refill` only (a site the stub can refill), and the
-writeback-handling half of `hv_slow_thunk` stays unexercised by real guests
-until something can reproduce the crash. The shared stub pays for sites whose
-retry the block owns, not ones whose base register it does.
+word reached as code. The stub takes the TLB table, the read/write tag and
+the access's size from `hv_tlb_refill`'s flags, and zero there means "no
+refill", not "a 1-byte EL0 read": it rechecked those sites as one byte at EL0,
+so a 16-byte store in a page's last bytes ran inline across the page with the
+old page's addend, and a store to a read-only page skipped its fault. macOS
+then panicked at launchd with `CS_KILLED ...
+CODESIGNING_EXIT_REASON_INVALID_PAGE`: code pages had been written. Nothing
+local reproduces it -- test_mem, test_bench and test-engine all pass, in all
+four modes, in every knob combination -- so the condition is back to `refill`
+only (a site the stub can refill), and the writeback-handling half of
+`hv_slow_thunk` stays unexercised by real guests. Giving the site a separate
+set of recheck flags (and a bit that says "do not refill") is what would make
+the others shareable. `tests/test_mem`'s writeback-only program checks that
+they emit no shared sites (and a plain one still does), so the policy cannot
+regress silently.
 
 ## The shared region and the branch cache's salt
 

@@ -25,6 +25,8 @@ static uint8_t *ram;
 static uint64_t ram_size, ram_base;
 static char want_name[32], want_model[32];
 static _Atomic int active; /* the scan thread reads it; stop() clears it from the guest thread */
+static pthread_t scan_tid;
+static int scan_started;
 static int total_changed, diag;
 static double started, last_pass;
 static uint64_t tracked[8];
@@ -167,7 +169,18 @@ int hv_dt_fixup_blob(uint8_t *b, uint64_t avail) {
     return changed;
 }
 
+/* Wait for the scan thread, if one is running, to finish its pass and return.
+   hv_dt_fixup_stop only asks it to end; the RAM it reads may not be freed
+   until this returns. */
+void hv_dt_fixup_join(void) {
+    if (!scan_started) return;
+    if (!pthread_equal(scan_tid, pthread_self())) pthread_join(scan_tid, NULL);
+    scan_started = 0;
+}
+
 int hv_dt_fixup_start(uint8_t *r, uint64_t size, uint64_t base, const char *product_name, const char *model_id) {
+    active = 0; /* a previous boot's scan may still be running: end it before joining */
+    hv_dt_fixup_join(); /* and it must not read the new globals */
     ram = r;
     ram_size = size;
     ram_base = base;
@@ -423,8 +436,8 @@ static void *scan_thread(void *arg) {
 }
 
 void hv_dt_fixup_run(void) {
-    pthread_t t;
-    if (pthread_create(&t, NULL, scan_thread, NULL) == 0) pthread_detach(t);
+    if (!active || scan_started) return;
+    if (pthread_create(&scan_tid, NULL, scan_thread, NULL) == 0) scan_started = 1;
 }
 
 void hv_dt_fixup_stop(void) {

@@ -355,6 +355,19 @@ PROGRAM groups
     ldr x12, [x12, #-8]
 END groups
 
+// Writeback forms only: their slow path has no refill flags, so it must stay
+// inline (the shared stub would recheck them as a 1-byte EL0 read; see
+// tests/test_mem.c's slow-site check).
+PROGRAM writeback
+    add x1, x0, #0x200
+    stp x2, x3, [x1, #-16]!
+    ldp x4, x5, [x1], #16
+    str x6, [x1, #-8]!
+    ldr x7, [x1], #8
+    ldp x8, x9, [x1, #-16]!
+    stp x10, x11, [x1], #16
+END writeback
+
 PROGRAM mmio
     str w1, [x0]
     ldr w2, [x0, #4]

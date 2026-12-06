@@ -31,8 +31,12 @@ void hv_dt_fixup_poll(void);
    Returns 1 if it took the address (a valid tree is there). */
 int hv_dt_fixup_tree(uint64_t offset, uint64_t len);
 /* The guest's GPU has drawn: the kernel has the tree in its registry now.
-   Logs what became of the rewrite. */
+   Logs what became of the rewrite. The thread may still be finishing a pass:
+   before guest RAM is freed, call hv_dt_fixup_join. */
 void hv_dt_fixup_stop(void);
+/* Waits for the scan thread to leave guest RAM and return. Teardown must call
+   this before unmapping the RAM the scan reads. */
+void hv_dt_fixup_join(void);
 /* Rewrites one blob in place; returns how many strings changed. (Also tests.) */
 int hv_dt_fixup_blob(uint8_t *blob, uint64_t avail);
 

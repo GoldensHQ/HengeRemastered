@@ -824,6 +824,7 @@ void hv_kva_hist_dump(FILE *f) {
 HvFastmemWin hv_fastmem_win;        /* the window's base and addend, per level */
 uint64_t hv_fastmem_sites;          /* hot-path checks: none are emitted now */
 uint64_t hv_fastmem_cold_sites;     /* out-of-line checks emitted by translate.c */
+uint64_t hv_slow_shared_sites;      /* memory sites emitted through hv_slow_thunk */
 
 #define FM_NEED_DEFAULT 64         /* consecutive clean linear fills to enable */
 #define FM_SAMPLE 4096             /* fills sampled for the report's busiest-bucket list */

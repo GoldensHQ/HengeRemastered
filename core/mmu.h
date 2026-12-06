@@ -143,6 +143,7 @@ typedef struct HvFastmemWin {
 extern HvFastmemWin hv_fastmem_win;
 extern uint64_t hv_fastmem_sites;       /* hot-path checks emitted (always 0 now) */
 extern uint64_t hv_fastmem_cold_sites;  /* out-of-line checks emitted for TLB misses */
+extern uint64_t hv_slow_shared_sites;   /* memory sites emitted through hv_slow_thunk (tests) */
 /* 1 iff the fastmem gate is on (default). Also emits the one-line go/no-go log
    when a decision is pending (translation runs with the guest SIMD saved, so
    stdio is safe here). */

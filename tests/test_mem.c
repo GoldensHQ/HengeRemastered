@@ -16,6 +16,7 @@ DECLARE_PROGRAM(epilogue);
 DECLARE_PROGRAM(dczva);
 DECLARE_PROGRAM(pageend);
 DECLARE_PROGRAM(groups);
+DECLARE_PROGRAM(writeback);
 DECLARE_PROGRAM(mmio);
 extern const char mem_programs_begin[], mem_programs_finish[];
 
@@ -159,6 +160,46 @@ static int test_mmio(HvMachine *m) {
     return bad;
 }
 
+/* With HV_INLINE_SLOW=0 the shared stub may take only a site with refill
+   flags: it reads the TLB table, the tag and the access's size from them.
+   A writeback form has none, and sharing one let the stub recheck it as a
+   1-byte EL0 read -- a `stp` in a page's last bytes ran inline across the page
+   with the old addend, a store to a read-only page skipped its fault. That is
+   how a guest's code pages got written (macOS panicked at launchd with
+   CS_KILLED ... CODESIGNING_EXIT_REASON_INVALID_PAGE). Check the emitted
+   sites directly: the data pages here are contiguous, so running the program
+   would not show the corruption. */
+static int test_slow_sites(HvMachine *m) {
+    static const TestProgram wb = TEST_PROGRAM(writeback);
+    static const TestProgram plain = TEST_PROGRAM(single);
+    static HvCpu init, jit;
+    int inlineslow = hv_knob[HV_K_INLINESLOW], recheck = hv_knob[HV_K_RECHECK];
+    memset(&init, 0, sizeof init);
+    seed_cpu(&init, 0x5150, (uint64_t)(uintptr_t)stack + STACK_SIZE / 2);
+    init.x[0] = (uint64_t)(uintptr_t)data;
+    hv_knob[HV_K_INLINESLOW] = 0;
+    hv_knob[HV_K_RECHECK] = 1;
+    data_seed = 9;
+    reset_data();
+    hv_flush_blocks(m);
+    hv_slow_shared_sites = 0;
+    int bad = run_jit(m, &wb, &init, &jit, NULL);
+    uint64_t wb_shared = hv_slow_shared_sites;
+    data_seed = 9;
+    reset_data();
+    hv_flush_blocks(m);
+    hv_slow_shared_sites = 0;
+    bad |= run_jit(m, &plain, &init, &jit, NULL);
+    uint64_t plain_shared = hv_slow_shared_sites;
+    hv_knob[HV_K_INLINESLOW] = inlineslow;
+    hv_knob[HV_K_RECHECK] = recheck;
+    hv_flush_blocks(m);
+    printf("%-11s %-18s: %s (writeback %llu shared, plain %llu)\n", "slow sites", "shared",
+           bad || wb_shared || !plain_shared ? "FAIL" : "ok", (unsigned long long)wb_shared,
+           (unsigned long long)plain_shared);
+    return bad || wb_shared != 0 || plain_shared == 0;
+}
+
 int main(void) {
     setenv("HV_GROUPS", "1", 0); /* grouped accesses are off by default: test them here */
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -210,6 +251,7 @@ int main(void) {
             failed += bad != 0;
         }
     }
+    if (!getenv("HV_JIT_WORDS")) failed += test_slow_sites(&m); /* its extra blocks would skew the words */
     hv_machine_add_mmio(&m, 0x20000000, 0x1000, NULL, dev_read, dev_write, "test device");
     if (getenv("HV_JIT_WORDS")) m.stats_interval = 1;
     if (getenv("HV_DUMP")) {

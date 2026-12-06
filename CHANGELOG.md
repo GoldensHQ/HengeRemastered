@@ -156,13 +156,31 @@ Every change keeps its original author in the git history.
   refill flags to the stub (`stp`/`ldp ... [sp,#-N]!` and the rest, whose base
   register the block updates after the access). `tests/test_mem` passes every
   mode with it; on the iPad the macOS guest dies before initproc starts --
-  `undefined: pc ... insn e7ffdeff`, a pool word reached as code. Nothing
-  local reproduces it, so the condition is back to `refill` only and that half
-  of the stub is unused by real guests until something can reproduce it.
+  `undefined: pc ... insn e7ffdeff`, a pool word reached as code. The flags
+  the stub reads (the TLB table, the read/write tag, the access's size) are
+  zero for those sites, so it rechecked them as a 1-byte EL0 read: a 16-byte
+  store in a page's last bytes "fit" and ran inline across the page with the
+  old page's addend, and a store to a read-only page skipped its permission
+  fault. macOS booted to `CS_KILLED initproc failed to start --
+  ... CODESIGNING_EXIT_REASON_INVALID_PAGE`. Nothing local reproduces it, so
+  the condition is back to `refill` only, the writeback-handling half of the
+  stub is unused by real guests, and giving the stub its own recheck flags is
+  what would make them shareable. `tests/test_mem`'s writeback-only program
+  checks that they emit no shared sites (and a plain one still does), so the
+  policy cannot regress silently.
 - The app has the switch (Settings > Performance > "One shared memory slow
   path (experimental)", off by default, so it can be A/B'd with no file and no
   rebuild) and the engine's own default stays the inline path. See
   `docs/crate-port.md`.
+
+### The identity scan and teardown
+- The device-tree identity scan runs on its own thread and reads guest RAM.
+  Teardown now stops it and waits for its pass before the board unmaps that
+  RAM. A guest that panicked before its first GPU frame never reached the
+  first-frame `hv_dt_fixup_stop`, so the detached thread read RAM after the
+  `munmap` and Henge died with SIGSEGV in `hv_dt_fixup_poll` -- turning every
+  early guest panic into a host crash. `tests/test_dt_fixup` takes the page
+  protection away after the join to keep it that way.
 
 ### What the device log of 2026-11-29 says about the code
 

@@ -2082,6 +2082,7 @@ static int shared_slow(void) {
 /* The shared slow path's site: eight words (see hv_slow_thunk). The helper's
    info is in the pool, as in the inline path. */
 static void emit_slow_shared(Emit *e, Ool *o) {
+    hv_slow_shared_sites++;
     if (o->addr != 6) put(e, MOV_X(6, o->addr));   /* the address (x6 is the block's A) */
     put(e, STR_X(30, 28, HV_CPU_X(30)));            /* the guest's x30 (the blr writes it) */
     uint32_t info = e->npool;
@@ -2106,14 +2107,16 @@ static void emit_ool_one(Emit *e, Ool *o) {
     /* The shared slow path takes the site over: it has its own layout, and
        the window check in front of the refill (HV_FASTMEM_JIT) has no room
        there, so a site with one keeps the inline path.
-       Only refill sites share. A writeback form (stp/ldp ... [sp,#-N]!, whose
-       base register the block updates after the access) was tried here too
-       (2026-12-06, 4fb493b): tests/test_mem passes every mode with it, but the
-       macOS guest on the iPad dies before initproc starts -- undefined: pc
-       ... insn e7ffdeff, a pool word reached as code. The inline path is what
-       those sites need, so `refill` stays the condition; the writeback path
-       back into the block is the part the stub gets wrong and nothing local
-       reproduces. */
+       Only a site with refill flags may share: the stub reads the TLB table,
+       the read/write tag and the access's size out of them, and their being
+       zero means "no refill", not "a 1-byte EL0 read". A site without them
+       (the writeback forms, vector and RMW ones) would recheck the read tag as
+       one byte, which passes for any address in the page: a `stp` in the
+       page's last bytes then runs inline across the page with the old page's
+       addend, and a store to a read-only page skips its permission fault --
+       both corrupt guest memory (macOS boots to `CS_KILLED ... invalid
+       page`). Giving the stub its own recheck flags is what would make the
+       others shareable. */
     int shared = refill && !o->fm_cold && shared_slow();
     if (refill && !e->flat && !shared) { /* the refill's way back counts words, so a word near it to go on from */
         retry = e->n;

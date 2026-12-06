@@ -344,6 +344,13 @@ void hv_vm_destroy(void) {
     hv_net_detach();
     net_on = 0;
     hv_audio_detach();
+    /* The identity scan reads guest RAM from its own thread. Ask it to end and
+       wait for its pass before the board unmaps that RAM: otherwise it faults
+       in the munmap -- most visibly when the guest panics before its first GPU
+       frame, which is exactly when hv_dt_fixup_stop was never reached. */
+    hv_dt_fixup_stop();
+    hv_dt_fixup_join();
+    dt_fixup_on = 0;
     hv_vmapple_destroy(&board);
     hv_disk_close(&disk);
     hv_disk_close(&aux);

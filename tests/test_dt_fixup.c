@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 static int failures;
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
@@ -272,6 +274,28 @@ static void test_adt(void) {
     (void)again;
 }
 
+/* Teardown unmaps guest RAM while the scan thread may be inside a pass. stop()
+   only asks the thread to end, so join() must wait for it: without that, the
+   thread reads the RAM after the munmap -- what happened on the device when a
+   guest panic came before the first GPU frame, so stop() was never called by
+   the board poll, and Henge died with SIGSEGV in hv_dt_fixup_poll. After the
+   join, the page protection is taken away: a reader that is still there
+   faults, and the test says so by dying. */
+static void test_scan_thread_joins(void) {
+    uint64_t size = 64 << 20;
+    uint8_t *ram = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(ram != MAP_FAILED);
+    if (ram == MAP_FAILED) return;
+    CHECK(hv_dt_fixup_start(ram, size, 0, "iPhone 17 Pro", "iPhone18,1") == 1);
+    hv_dt_fixup_run();
+    usleep(1000); /* the first pass starts at once, so it is in it now */
+    hv_dt_fixup_stop();
+    hv_dt_fixup_join();
+    CHECK(mprotect(ram, size, PROT_NONE) == 0);
+    usleep(20 * 1000); /* any straggler would fault here */
+    CHECK(munmap(ram, size) == 0);
+}
+
 int main(void) {
     test_both();
     test_name_only();
@@ -284,6 +308,7 @@ int main(void) {
     test_string_fallback();
     test_string_tree();
     test_adt();
+    test_scan_thread_joins();
     if (failures) fprintf(stderr, "test_dt_fixup: %d failure%s\n", failures, failures == 1 ? "" : "s");
     else printf("test_dt_fixup: all pass\n");
     return failures ? 1 : 0;

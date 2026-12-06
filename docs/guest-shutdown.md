@@ -18,9 +18,11 @@ host stop, panic and execution failures remain distinguishable; a generic
 dispatcher `HALT` is not sufficient to identify a normal shutdown.
 
 The native bridge stays in a transitional state until network workers, GPU
-work and device callbacks have drained, the disks have closed, and the old
-board, guest RAM and translation metadata have been released. UI readers are
-excluded during teardown, and boot display snapshots own their pixel copies.
+work and device callbacks have drained, the device-tree identity scan's thread
+has stopped and been joined (it reads guest RAM from its own thread), the disks
+have closed, and the old board, guest RAM and translation metadata have been
+released. UI readers are excluded during teardown, and boot display snapshots
+own their pixel copies.
 The bridge then publishes the stopped state and permits another boot. The
 app's borrowed JIT mapping survives teardown, so the next boot reuses it
 without repeating the debugger handoff. Failed normal boots also release
