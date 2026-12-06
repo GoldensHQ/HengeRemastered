@@ -2105,15 +2105,16 @@ static void emit_ool_one(Emit *e, Ool *o) {
     uint32_t retry = o->retry;
     /* The shared slow path takes the site over: it has its own layout, and
        the window check in front of the refill (HV_FASTMEM_JIT) has no room
-       there, so a site with one keeps the inline path. The recheck is what
-       the sharing pays for: a site with one is twelve or fourteen words
-       inline against eight shared, with or without refill flags, and the
-       stub's exact recheck passes the access back to the block the same way
-       the inline recheck did. A writeback form keeps the base register's
-       update in the block (it runs the access again there), so it shares
-       too; with no recheck a site is six or eight words already and sharing
-       buys nothing. */
-    int shared = o->kind == OOL_SLOW && o->recheck && !o->fm_cold && shared_slow();
+       there, so a site with one keeps the inline path.
+       Only refill sites share. A writeback form (stp/ldp ... [sp,#-N]!, whose
+       base register the block updates after the access) was tried here too
+       (2026-12-06, 4fb493b): tests/test_mem passes every mode with it, but the
+       macOS guest on the iPad dies before initproc starts -- undefined: pc
+       ... insn e7ffdeff, a pool word reached as code. The inline path is what
+       those sites need, so `refill` stays the condition; the writeback path
+       back into the block is the part the stub gets wrong and nothing local
+       reproduces. */
+    int shared = refill && !o->fm_cold && shared_slow();
     if (refill && !e->flat && !shared) { /* the refill's way back counts words, so a word near it to go on from */
         retry = e->n;
         put(e, B_OP);

@@ -301,14 +301,28 @@ Which makes the right comparison three-way, and the bench shows it exactly
 
 | | recheck off | recheck on, inline | recheck on, shared |
 |---|---|---|---|
-| the whole block | 809 | 877 | **813** |
+| the whole block | 809 | 877 | **833** |
 
-So the exact recheck costs 68 words of code inline and 4 with the shared
-stub: **the shared stub makes the recheck nearly free**, rather than making
-the block smaller than the recheck-off block. The way to use it is the
-recheck on *and* the shared stub on: the same code size as with the recheck
-off, and the accesses in a granule's last 15 bytes run inline (about 21K of
-them a second on the device, against the helper otherwise).
+So the exact recheck costs 68 words of code inline and 24 with the shared
+stub: the shared stub takes most of the recheck's cost away. The way to use it
+is the recheck on *and* the shared stub on: a block 5% smaller than the
+recheck-on inline one, with the accesses in a granule's last 15 bytes running
+inline (about 21K of them a second on the device, against the helper
+otherwise).
+
+**The writeback forms do not share.** `4fb493b` also gave the sites with no
+refill flags to the stub (`stp`/`ldp ... [sp,#-N]!` and the rest, whose base
+register the block updates after the access, on the theory that the stub's
+exact recheck could hand them back to the block as the inline recheck did --
+that would have covered most of macOS's accesses and taken another ~20 words
+a block). `tests/test_mem` passes every mode with it. On the iPad the macOS
+guest dies before initproc starts: `undefined: pc ... insn e7ffdeff`, a pool
+word reached as code. Nothing local reproduces it -- test_mem, test_bench and
+test-engine all pass, in all four modes, in every knob combination -- so the
+condition is back to `refill` only (a site the stub can refill), and the
+writeback-handling half of `hv_slow_thunk` stays unexercised by real guests
+until something can reproduce the crash. The shared stub pays for sites whose
+retry the block owns, not ones whose base register it does.
 
 ## The shared region and the branch cache's salt
 

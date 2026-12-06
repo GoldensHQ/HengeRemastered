@@ -148,13 +148,17 @@ Every change keeps its original author in the git history.
   with the recheck would be about fourteen and the shared one eight.
 - The way to use it is the recheck on *and* the shared stub on. The bench's
   three-way numbers: 809 host words with the recheck off, 877 with it on and
-  inline, **813** with it on and shared -- so the exact recheck costs 68 words
-  inline and 4 shared. The shared stub makes the recheck nearly free: the same
-  code size as with the recheck off, and the accesses in a granule's last 15
-  bytes run inline (about 21K of them a second on the device, against the
-  helper otherwise). It also shares the sites with no refill flags now (the
-  writeback forms, `stp`/`ldp ... [sp, #-N]!`, whose base register the block
-  updates itself), so all the sites with a recheck are covered.
+  inline, **833** with it on and shared -- so the exact recheck costs 68 words
+  inline and 24 shared, and the shared path is 5% of the code (44 words). The
+  accesses in a granule's last 15 bytes then run inline (about 21K of them a
+  second on the device, against the helper otherwise).
+- **The writeback forms do not share.** `4fb493b` also gave the sites with no
+  refill flags to the stub (`stp`/`ldp ... [sp,#-N]!` and the rest, whose base
+  register the block updates after the access). `tests/test_mem` passes every
+  mode with it; on the iPad the macOS guest dies before initproc starts --
+  `undefined: pc ... insn e7ffdeff`, a pool word reached as code. Nothing
+  local reproduces it, so the condition is back to `refill` only and that half
+  of the stub is unused by real guests until something can reproduce it.
 - The app has the switch (Settings > Performance > "One shared memory slow
   path (experimental)", off by default, so it can be A/B'd with no file and no
   rebuild) and the engine's own default stays the inline path. See
